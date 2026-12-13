@@ -1,9 +1,8 @@
-
 name: Build APK
 
 on:
   push:
-    branches: [ "main", "master" ]
+    branches: [ "main" ]
   workflow_dispatch:
 
 jobs:
@@ -26,28 +25,27 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Create Missing Files
+      - name: Auto-Create Missing Android Folders and Files
         run: |
+          # 1. Create MainActivity
           mkdir -p android/app/src/main/kotlin/com/paypulse/app
-          cat > android/app/src/main/kotlin/com/paypulse/app/MainActivity.kt <<'EOF'
-          package com.paypulse.app
-          import io.flutter.embedding.android.FlutterActivity
-          class MainActivity: FlutterActivity()
-          EOF
-          
-          mkdir -p android/app/src/main/res/values
-          cat > android/app/src/main/res/values/styles.xml <<'EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <resources>
-              <style name="LaunchTheme" parent="@android:style/Theme.Light.NoTitleBar">
-                  <item name="android:windowBackground">@android:color/white</item>
-              </style>
-              <style name="NormalTheme" parent="@android:style/Theme.Light.NoTitleBar">
-                  <item name="android:windowBackground">?android:colorBackground</item>
-              </style>
-          </resources>
-          EOF
+          echo "package com.paypulse.app" > android/app/src/main/kotlin/com/paypulse/app/MainActivity.kt
+          echo "import io.flutter.embedding.android.FlutterActivity" >> android/app/src/main/kotlin/com/paypulse/app/MainActivity.kt
+          echo "class MainActivity: FlutterActivity()" >> android/app/src/main/kotlin/com/paypulse/app/MainActivity.kt
 
+          # 2. Create Styles
+          mkdir -p android/app/src/main/res/values
+          echo '<?xml version="1.0" encoding="utf-8"?>' > android/app/src/main/res/values/styles.xml
+          echo '<resources>' >> android/app/src/main/res/values/styles.xml
+          echo '    <style name="LaunchTheme" parent="@android:style/Theme.Light.NoTitleBar">' >> android/app/src/main/res/values/styles.xml
+          echo '        <item name="android:windowBackground">@android:color/white</item>' >> android/app/src/main/res/values/styles.xml
+          echo '    </style>' >> android/app/src/main/res/values/styles.xml
+          echo '    <style name="NormalTheme" parent="@android:style/Theme.Light.NoTitleBar">' >> android/app/src/main/res/values/styles.xml
+          echo '        <item name="android:windowBackground">?android:colorBackground</item>' >> android/app/src/main/res/values/styles.xml
+          echo '    </style>' >> android/app/src/main/res/values/styles.xml
+          echo '</resources>' >> android/app/src/main/res/values/styles.xml
+
+          # 3. Create Assets Folders
           mkdir -p assets/sounds assets/lottie
           touch assets/.keep assets/sounds/.keep assets/lottie/.keep
 
