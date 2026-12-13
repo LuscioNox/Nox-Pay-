@@ -33,7 +33,17 @@ jobs:
           mkdir -p assets/sounds assets/lottie
           touch assets/.keep assets/sounds/.keep assets/lottie/.keep
 
-          # 2. Root build.gradle.kts
+          # 2. Fix Gradle Wrapper Version (Fixes Gradle 8.4 requirement)
+          mkdir -p android/gradle/wrapper
+          cat > android/gradle/wrapper/gradle-wrapper.properties <<'EOF'
+          distributionBase=GRADLE_USER_HOME
+          distributionPath=wrapper/dists
+          zipStoreBase=GRADLE_USER_HOME
+          zipStorePath=wrapper/dists
+          distributionUrl=https\://services.gradle.org/distributions/gradle-8.4-all.zip
+          EOF
+
+          # 3. Root build.gradle.kts
           cat > android/build.gradle.kts <<'EOF'
           allprojects {
               repositories {
@@ -55,7 +65,7 @@ jobs:
           }
           EOF
 
-          # 3. settings.gradle.kts
+          # 4. settings.gradle.kts
           cat > android/settings.gradle.kts <<'EOF'
           pluginManagement {
               val flutterSdkPath = run {
@@ -80,14 +90,14 @@ jobs:
           include(":app")
           EOF
 
-          # 4. gradle.properties
+          # 5. gradle.properties
           cat > android/gradle.properties <<'EOF'
           org.gradle.jvmargs=-Xmx4G -XX:MaxMetaspaceSize=1G -XX:+HeapDumpOnOutOfMemoryError
           android.useAndroidX=true
           android.enableJetifier=true
           EOF
 
-          # 5. app/build.gradle.kts
+          # 6. app/build.gradle.kts
           cat > android/app/build.gradle.kts <<'EOF'
           plugins {
               id("com.android.application")
@@ -125,14 +135,14 @@ jobs:
           }
           EOF
 
-          # 6. MainActivity.kt
+          # 7. MainActivity.kt
           cat > android/app/src/main/kotlin/com/paypulse/app/MainActivity.kt <<'EOF'
           package com.paypulse.app
           import io.flutter.embedding.android.FlutterActivity
           class MainActivity: FlutterActivity()
           EOF
 
-          # 7. AndroidManifest.xml
+          # 8. AndroidManifest.xml
           cat > android/app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET"/>
@@ -167,7 +177,7 @@ jobs:
           </manifest>
           EOF
 
-          # 8. styles.xml
+          # 9. styles.xml
           cat > android/app/src/main/res/values/styles.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
