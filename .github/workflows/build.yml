@@ -25,33 +25,121 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Force Fix Android Files
+      - name: Force Create All Missing Android Files
         run: |
-          # 1. Create exact directories
+          # 1. Create Folders
           mkdir -p android/app/src/main/kotlin/com/paypulse/app
           mkdir -p android/app/src/main/res/values
           mkdir -p assets/sounds assets/lottie
           touch assets/.keep assets/sounds/.keep assets/lottie/.keep
 
-          # 2. Overwrite MainActivity.kt
+          # 2. Root build.gradle.kts
+          cat > android/build.gradle.kts <<'EOF'
+          allprojects {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          val newBuildDir: Directory = rootProject.layout.buildDirectory.dir("../../build").get()
+          rootProject.layout.buildDirectory.value(newBuildDir)
+          subprojects {
+              val newSubprojectBuildDir: Directory = newBuildDir.dir(project.name)
+              project.layout.buildDirectory.value(newSubprojectBuildDir)
+          }
+          subprojects {
+              project.evaluationDependsOn(":app")
+          }
+          tasks.register<Delete>("clean") {
+              delete(rootProject.layout.buildDirectory)
+          }
+          EOF
+
+          # 3. settings.gradle.kts
+          cat > android/settings.gradle.kts <<'EOF'
+          pluginManagement {
+              val flutterSdkPath = run {
+                  val properties = java.util.Properties()
+                  file("local.properties").inputStream().use { properties.load(it) }
+                  val flutterSdkPath = properties.getProperty("flutter.sdk")
+                  require(flutterSdkPath != null) { "flutter.sdk not set in local.properties" }
+                  flutterSdkPath
+              }
+              includeBuild("$flutterSdkPath/packages/flutter_tools/gradle")
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          plugins {
+              id("dev.flutter.flutter-plugin-loader") version "1.0.0"
+              id("com.android.application") version "8.3.0" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          include(":app")
+          EOF
+
+          # 4. gradle.properties
+          cat > android/gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx4G -XX:MaxMetaspaceSize=1G -XX:+HeapDumpOnOutOfMemoryError
+          android.useAndroidX=true
+          android.enableJetifier=true
+          EOF
+
+          # 5. app/build.gradle.kts
+          cat > android/app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("kotlin-android")
+              id("dev.flutter.flutter-gradle-plugin")
+          }
+          android {
+              namespace = "com.paypulse.app"
+              compileSdk = 34
+              ndkVersion = "26.1.10909125"
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+              defaultConfig {
+                  applicationId = "com.paypulse.app"
+                  minSdk = 21
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0.0"
+              }
+              buildTypes {
+                  release {
+                      signingConfig = signingConfigs.getByName("debug")
+                      isMinifyEnabled = false
+                      isShrinkResources = false
+                  }
+              }
+          }
+          flutter {
+              source = "../.."
+          }
+          EOF
+
+          # 6. MainActivity.kt
           cat > android/app/src/main/kotlin/com/paypulse/app/MainActivity.kt <<'EOF'
           package com.paypulse.app
           import io.flutter.embedding.android.FlutterActivity
           class MainActivity: FlutterActivity()
           EOF
 
-          # 3. Overwrite AndroidManifest.xml (Fixes the XML parsing error)
+          # 7. AndroidManifest.xml
           cat > android/app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET"/>
               <uses-permission android:name="android.permission.CAMERA"/>
               <uses-permission android:name="android.permission.VIBRATE"/>
               <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
-              <uses-permission android:name="android.permission.USE_FINGERPRINT"/>
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
-              
-              <uses-feature android:name="android.hardware.camera" android:required="false"/>
-
               <application
                   android:label="Nox Pay"
                   android:name="${applicationName}"
@@ -79,7 +167,7 @@ jobs:
           </manifest>
           EOF
 
-          # 4. Overwrite styles.xml
+          # 8. styles.xml
           cat > android/app/src/main/res/values/styles.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
