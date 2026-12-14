@@ -9,7 +9,9 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:intl/intl.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -71,7 +73,8 @@ class AppTheme {
         filled: true,
         fillColor: isLight ? const Color(0xFFF1F5F9) : const Color(0xFF1E293B),
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
+        border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
       ),
     );
   }
@@ -134,18 +137,6 @@ class SecurityService {
     return ok;
   }
 
-  Future<DateTime?> lockUntil() async {
-    final v = await _s.read(key: _lockK);
-    if (v == null) return null;
-    final d = DateTime.tryParse(v);
-    if (d == null || d.isBefore(DateTime.now())) {
-      await _s.delete(key: _lockK);
-      await _s.write(key: _failK, value: '0');
-      return null;
-    }
-    return d;
-  }
-
   Future<void> clearPin() async {
     await _s.delete(key: _pinK);
     await _s.delete(key: _saltK);
@@ -164,9 +155,7 @@ class Repo {
   Box get _w => Hive.box('wallet');
   Box get _t => Hive.box('txns');
   Box get _c => Hive.box('contacts');
-  Box get _b => Hive.box('banks');
   Box get _o => Hive.box('offers');
-  Box get _r => Hive.box('rewards');
   Box get _s => Hive.box('settings');
 
   Map<String, dynamic> profile() => Map<String, dynamic>.from(_u.get('p', defaultValue: {}));
@@ -182,7 +171,6 @@ class Repo {
 
   List<Map<String, dynamic>> contacts() => _c.values.map((e) => Map<String, dynamic>.from(e as Map)).toList();
   List<Map<String, dynamic>> offers() => _o.values.map((e) => Map<String, dynamic>.from(e as Map)).toList();
-  Map<String, dynamic> rewardState() => Map<String, dynamic>.from(_r.get('state', defaultValue: {}));
 
   bool get onboardingDone => _s.get('onboarded', defaultValue: false) as bool;
   Future<void> setOnboardingDone() async => _s.put('onboarded', true);
@@ -241,7 +229,6 @@ class Seed {
       'id': 'o2', 'title': '10% Cashback', 'desc': 'Pay electricity bill',
       'color': 0xFF00B8A9, 'emoji': '⚡',
     });
-    await Hive.box('rewards').put('state', {'cashback': 245.0});
   }
 }
 
@@ -259,12 +246,13 @@ final routerP = Provider<GoRouter>((ref) {
       GoRoute(path: '/phone', builder: (_, __) => const PhoneScreen()),
       GoRoute(path: '/otp/:phone', builder: (_, st) => OtpScreen(phone: st.pathParameters['phone']!)),
       GoRoute(path: '/app', builder: (_, __) => const HomeShell()),
-      GoRoute(path: '/scan', builder: (_, __) => const ScanScreen()),
+      GoRoute(path: '/scan', builder: (_, __) => const RealScanScreen()),
+      GoRoute(path: '/check-balance', builder: (_, __) => const CheckBalanceScreen()),
       GoRoute(path: '/payee', builder: (_, st) => PayeeConfirmScreen(payee: st.extra as Map<String, dynamic>?)),
       GoRoute(path: '/amount', builder: (_, st) => AmountScreen(payee: st.extra as Map<String, dynamic>? ?? {})),
       GoRoute(path: '/pin', builder: (_, st) => PinScreen(flow: st.extra as Map<String, dynamic>? ?? {})),
       GoRoute(path: '/processing', builder: (_, st) => ProcessingScreen(flow: st.extra as Map<String, dynamic>? ?? {})),
-      GoRoute(path: '/result', builder: (_, st) => ResultScreen(flow: st.extra as Map<String, dynamic>? ?? {})),
+      GoRoute(path: '/result', builder: (_, st) => PremiumResultScreen(flow: st.extra as Map<String, dynamic>? ?? {})),
       GoRoute(path: '/receive', builder: (_, __) => const ReceiveScreen()),
       GoRoute(path: '/history', builder: (_, __) => const HistoryScreen()),
       GoRoute(path: '/bills', builder: (_, __) => const BillsScreen()),
@@ -284,8 +272,8 @@ void main() async {
   Hive.init(dir.path);
   await Future.wait([
     Hive.openBox('users'), Hive.openBox('wallet'), Hive.openBox('txns'),
-    Hive.openBox('contacts'), Hive.openBox('banks'), Hive.openBox('offers'),
-    Hive.openBox('rewards'), Hive.openBox('settings'),
+    Hive.openBox('contacts'), Hive.openBox('offers'), Hive.openBox('rewards'),
+    Hive.openBox('settings'),
   ]);
   await Seed.ensure();
   runApp(const ProviderScope(child: NoxPayApp()));
@@ -766,8 +754,8 @@ class HomeScreen extends ConsumerWidget {
                     () => context.push('/pay-contact')),
                 _action(Icons.alternate_email, 'UPI',
                     () => context.push('/pay-upi')),
-                _action(Icons.qr_code, 'Receive',
-                    () => context.push('/receive')),
+                _action(Icons.account_balance_wallet, 'Balance',
+                    () => context.push('/check-balance')),
               ],
             ),
             const SizedBox(height: 20),
@@ -918,54 +906,138 @@ class HomeScreen extends ConsumerWidget {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 7. SCAN SCREEN
+// 7. REAL QR SCANNER (Camera + Permission Popup)
 // ═════════════════════════════════════════════════════════════════
-class ScanScreen extends StatelessWidget {
-  const ScanScreen({super.key});
+class RealScanScreen extends StatefulWidget {
+  const RealScanScreen({super.key});
+  @override
+  State<RealScanScreen> createState() => _RealScanScreenState();
+}
+
+class _RealScanScreenState extends State<RealScanScreen> {
+  bool _hasPermission = false;
+  bool _checking = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _checkPermission();
+  }
+
+  Future<void> _checkPermission() async {
+    final status = await Permission.camera.request();
+    setState(() {
+      _hasPermission = status.isGranted;
+      _checking = false;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
-          backgroundColor: Colors.transparent,
-          foregroundColor: Colors.white,
-          title: const Text('Scan QR')),
-      body: Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Container(
-              width: 250,
-              height: 250,
-              decoration: BoxDecoration(
-                border: Border.all(color: Colors.white54, width: 2),
-                borderRadius: BorderRadius.circular(24),
-              ),
-              child: const Center(
-                child: Icon(Icons.qr_code_scanner,
-                    size: 80, color: Colors.white54),
-              ),
-            ),
-            const SizedBox(height: 40),
-            const Text('Align QR code within the frame',
-                style: TextStyle(color: Colors.white)),
-            const SizedBox(height: 40),
-            ElevatedButton.icon(
-              onPressed: () {
-                Feedback.success();
-                context.push('/payee', extra: {
-                  'name': 'Priya Patel',
-                  'upi': 'priya@noxpay',
-                  'color': 0xFF6C63FF,
-                });
-              },
-              icon: const Icon(Icons.camera_alt),
-              label: const Text('Simulate Scan'),
-            ),
-          ],
-        ),
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+        title: const Text('Scan QR Code'),
+        elevation: 0,
       ),
+      body: _checking
+          ? const Center(child: CircularProgressIndicator(color: Colors.white))
+          : !_hasPermission
+              ? Center(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Icon(Icons.camera_alt_outlined,
+                          size: 80, color: Colors.white54),
+                      const SizedBox(height: 20),
+                      const Text('Camera permission required',
+                          style: TextStyle(color: Colors.white, fontSize: 16)),
+                      const SizedBox(height: 20),
+                      ElevatedButton(
+                        onPressed: () => openAppSettings(),
+                        child: const Text('Open Settings'),
+                      ),
+                      const SizedBox(height: 12),
+                      ElevatedButton(
+                        onPressed: _checkPermission,
+                        child: const Text('Retry'),
+                      ),
+                    ],
+                  ),
+                )
+              : Stack(
+                  children: [
+                    MobileScanner(
+                      onDetect: (capture) {
+                        final barcodes = capture.barcodes;
+                        for (final barcode in barcodes) {
+                          final raw = barcode.rawValue;
+                          if (raw == null) continue;
+                          final uri = Uri.tryParse(raw);
+                          if (uri != null &&
+                              uri.queryParameters.containsKey('pa')) {
+                            Feedback.success();
+                            final pa = uri.queryParameters['pa']!;
+                            final pn =
+                                uri.queryParameters['pn'] ?? pa.split('@').first;
+                            final am = uri.queryParameters['am'];
+                            final extra = <String, dynamic>{
+                              'name': pn,
+                              'upi': pa,
+                              'color': 0xFF6C63FF,
+                            };
+                            if (am != null) {
+                              extra['amount'] = double.tryParse(am) ?? 0;
+                            }
+                            if (mounted) {
+                              context.pushReplacement('/payee', extra: extra);
+                            }
+                            return;
+                          }
+                        }
+                      },
+                    ),
+                    Center(
+                      child: Container(
+                        width: 260,
+                        height: 260,
+                        decoration: BoxDecoration(
+                          border: Border.all(
+                              color: AppConfig.secondary, width: 3),
+                          borderRadius: BorderRadius.circular(24),
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      bottom: 100,
+                      left: 0,
+                      right: 0,
+                      child: Column(
+                        children: [
+                          const Text('Align QR code within the frame',
+                              style:
+                                  TextStyle(color: Colors.white, fontSize: 14)),
+                          const SizedBox(height: 20),
+                          TextButton.icon(
+                            onPressed: () {
+                              context.pushReplacement('/payee', extra: {
+                                'name': 'Priya Patel',
+                                'upi': 'priya@noxpay',
+                                'color': 0xFF6C63FF,
+                              });
+                            },
+                            icon: const Icon(Icons.camera_alt,
+                                color: Colors.white),
+                            label: const Text('Simulate Scan',
+                                style: TextStyle(color: Colors.white)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
     );
   }
 }
@@ -1216,10 +1288,9 @@ class _PinScreenState extends State<PinScreen> {
         }
       } else {
         Feedback.error();
-        final lock = await SecurityService.instance.lockUntil();
         setState(() {
           _pin = '';
-          _err = lock != null ? 'Locked for 30 seconds' : 'Incorrect PIN';
+          _err = 'Incorrect PIN';
         });
       }
     }
@@ -1311,10 +1382,10 @@ class _ProcessingScreenState extends State<ProcessingScreen> {
     final amount = widget.flow['amount'] as double;
     final note = widget.flow['note'] as String? ?? '';
     final bal = Repo.instance.balance();
-    final ok = Random().nextInt(100) < 90;
+    final ok = Random().nextInt(100) < 95;
     if (ok) await Repo.instance.setBalance(bal - amount);
     final txn = {
-      'id': 'txn_${DateTime.now().millisecondsSinceEpoch}',
+      'id': 'T2605${DateTime.now().millisecondsSinceEpoch}',
       'type': 'debit',
       'amount': amount,
       'payee': payee['name'] ?? '',
@@ -1349,43 +1420,380 @@ class _ProcessingScreenState extends State<ProcessingScreen> {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 12. RESULT SCREEN
+// 12. PREMIUM RESULT SCREEN (PhonePe-Style Receipt)
 // ═════════════════════════════════════════════════════════════════
-class ResultScreen extends StatelessWidget {
+class PremiumResultScreen extends StatefulWidget {
   final Map<String, dynamic> flow;
-  const ResultScreen({super.key, required this.flow});
+  const PremiumResultScreen({super.key, required this.flow});
+  @override
+  State<PremiumResultScreen> createState() => _PremiumResultScreenState();
+}
+
+class _PremiumResultScreenState extends State<PremiumResultScreen>
+    with SingleTickerProviderStateMixin {
+  late AnimationController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+        vsync: this, duration: const Duration(milliseconds: 600))
+      ..forward();
+    Feedback.success();
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final t = flow['txn'] as Map<String, dynamic>;
-    final ok = flow['success'] as bool;
+    final t = widget.flow['txn'] as Map<String, dynamic>? ?? {};
+    final ok = widget.flow['success'] as bool? ?? true;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final txnId = (t['id'] ?? '').toString();
+    final utr = 'UTR${DateTime.now().millisecondsSinceEpoch % 1000000000}';
+    final payeeName = (t['payee'] ?? 'Unknown').toString();
+    final payeeUpi = (t['upi'] ?? '').toString();
+    final amount = t['amount'] ?? 0;
+
     return Scaffold(
+      backgroundColor: isDark ? const Color(0xFF1A1A1A) : Colors.white,
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            children: [
-              const Spacer(),
-              Icon(ok ? Icons.check_circle : Icons.cancel,
-                  size: 100,
-                  color: ok ? AppConfig.secondary : AppConfig.danger),
-              const SizedBox(height: 20),
-              Text(ok ? 'Payment Successful' : 'Payment Failed',
-                  style: TextStyle(
-                      fontSize: 24,
-                      fontWeight: FontWeight.w800,
-                      color: ok ? AppConfig.secondary : AppConfig.danger)),
-              const SizedBox(height: 8),
-              Text(Fmt.money(t['amount']),
+        child: Column(
+          children: [
+            // Green Header
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 16),
+              color: ok ? const Color(0xFF00875A) : AppConfig.danger,
+              child: Row(
+                children: [
+                  GestureDetector(
+                    onTap: () => context.go('/app'),
+                    child: const Icon(Icons.arrow_back, color: Colors.white),
+                  ),
+                  const SizedBox(width: 12),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        ok ? 'Transaction Successful' : 'Transaction Failed',
+                        style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600),
+                      ),
+                      Text(
+                        Fmt.dateLong(DateTime.now()),
+                        style: const TextStyle(
+                            color: Colors.white70, fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const SizedBox(height: 10),
+                    const Text('Paid to',
+                        style: TextStyle(fontSize: 14, color: Colors.grey)),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        CircleAvatar(
+                          radius: 26,
+                          backgroundColor: AppConfig.primary.withOpacity(0.15),
+                          child: Text(
+                            payeeName.isNotEmpty ? payeeName[0] : 'U',
+                            style: const TextStyle(
+                                fontSize: 22,
+                                color: AppConfig.primary,
+                                fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(payeeName,
+                                  style: const TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.bold)),
+                              Text(payeeUpi,
+                                  style: const TextStyle(
+                                      fontSize: 12, color: Colors.grey)),
+                            ],
+                          ),
+                        ),
+                        Text(Fmt.money(amount),
+                            style: const TextStyle(
+                                fontSize: 18, fontWeight: FontWeight.bold)),
+                      ],
+                    ),
+                    const SizedBox(height: 20),
+                    const Divider(),
+                    const SizedBox(height: 16),
+                    const Text('Transfer Details',
+                        style: TextStyle(
+                            fontSize: 14, fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 12),
+                    _detailRow('Transaction ID',
+                        txnId.length > 20 ? txnId.substring(0, 20) : txnId),
+                    _detailRow('UTR', utr),
+                    _detailRow('Debited from', 'HDFC Bank •••• 4521'),
+                    const SizedBox(height: 20),
+                    const Divider(),
+                    const SizedBox(height: 20),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceAround,
+                      children: [
+                        _actionIcon(Icons.north_east, 'Send Again', () {
+                          context.go('/app');
+                        }),
+                        _actionIcon(Icons.history, 'View History', () {
+                          context.go('/app');
+                        }),
+                        _actionIcon(Icons.call_split, 'Split Expense', () {}),
+                        _actionIcon(Icons.share, 'Share Receipt', () {
+                          Share.share(
+                              'Payment of ${Fmt.money(amount)} to $payeeName successful! UTR: $utr');
+                        }),
+                      ],
+                    ),
+                    const SizedBox(height: 24),
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? Colors.white.withOpacity(0.05)
+                            : const Color(0xFFF8F9FB),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Row(
+                        children: [
+                          Icon(Icons.help_outline, size: 20),
+                          SizedBox(width: 12),
+                          Expanded(
+                              child: Text('Contact Support',
+                                  style: TextStyle(fontWeight: FontWeight.w500))),
+                          Icon(Icons.chevron_right, size: 20),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 30),
+                    const Center(
+                      child: Column(
+                        children: [
+                          Text('Powered by',
+                              style: TextStyle(
+                                  fontSize: 11, color: Colors.grey)),
+                          SizedBox(height: 4),
+                          Text('UPI • Nox Pay',
+                              style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  color: AppConfig.primary)),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                  ],
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AppConfig.primary,
+                    minimumSize: const Size.fromHeight(50),
+                  ),
+                  onPressed: () => context.go('/app'),
+                  child: const Text('DONE',
+                      style: TextStyle(fontWeight: FontWeight.bold)),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _detailRow(String label, String val) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+              width: 130,
+              child: Text(label,
+                  style: const TextStyle(fontSize: 13, color: Colors.grey))),
+          Expanded(
+              child: Text(val,
                   style: const TextStyle(
-                      fontSize: 36, fontWeight: FontWeight.w800)),
-              const SizedBox(height: 8),
-              Text('To ${t['payee']}',
-                  style: const TextStyle(fontSize: 16, color: Colors.grey)),
-              const Spacer(),
-              AppButton(label: 'Back to Home', onTap: () => context.go('/app')),
-            ],
+                      fontSize: 13, fontWeight: FontWeight.w500))),
+        ],
+      ),
+    );
+  }
+
+  Widget _actionIcon(IconData icon, String label, VoidCallback onTap) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Column(
+        children: [
+          Container(
+            width: 48,
+            height: 48,
+            decoration: BoxDecoration(
+              color: AppConfig.primary.withOpacity(0.1),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(icon, color: AppConfig.primary, size: 22),
           ),
+          const SizedBox(height: 6),
+          Text(label, style: const TextStyle(fontSize: 11)),
+        ],
+      ),
+    );
+  }
+}
+
+// ═════════════════════════════════════════════════════════════════
+// 13. CHECK BALANCE SCREEN
+// ═════════════════════════════════════════════════════════════════
+class CheckBalanceScreen extends StatefulWidget {
+  const CheckBalanceScreen({super.key});
+  @override
+  State<CheckBalanceScreen> createState() => _CheckBalanceScreenState();
+}
+
+class _CheckBalanceScreenState extends State<CheckBalanceScreen>
+    with SingleTickerProviderStateMixin {
+  bool _revealed = false;
+  late AnimationController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+        vsync: this, duration: const Duration(milliseconds: 800))
+      ..forward();
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bal = Repo.instance.balance();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Scaffold(
+      backgroundColor: isDark ? const Color(0xFF1A1A1A) : Colors.white,
+      appBar: AppBar(
+        backgroundColor: isDark ? const Color(0xFF1A1A1A) : Colors.white,
+        title: const Text('Check Balance'),
+        elevation: 0,
+      ),
+      body: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          children: [
+            const SizedBox(height: 40),
+            ScaleTransition(
+              scale: CurvedAnimation(parent: _ctrl, curve: Curves.elasticOut),
+              child: Container(
+                width: 80,
+                height: 80,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF00875A).withOpacity(0.15),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(Icons.check,
+                    color: Color(0xFF00875A), size: 50),
+              ),
+            ),
+            const SizedBox(height: 20),
+            const Text('Bank balance fetched successfully',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 30),
+            Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: isDark
+                    ? Colors.white.withOpacity(0.05)
+                    : const Color(0xFFF8F9FB),
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Column(
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Container(
+                        width: 32,
+                        height: 32,
+                        decoration: BoxDecoration(
+                          color: AppConfig.primary.withOpacity(0.15),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: const Icon(Icons.account_balance,
+                            size: 18, color: AppConfig.primary),
+                      ),
+                      const SizedBox(width: 10),
+                      const Text('HDFC Bank - 4521',
+                          style: TextStyle(fontWeight: FontWeight.w500)),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  const Text('Available Balance',
+                      style: TextStyle(fontSize: 12, color: Colors.grey)),
+                  const SizedBox(height: 8),
+                  Text(_revealed ? Fmt.money(bal) : '₹ ••••••••',
+                      style: const TextStyle(
+                          fontSize: 32, fontWeight: FontWeight.w800)),
+                  const SizedBox(height: 16),
+                  if (!_revealed)
+                    TextButton(
+                      onPressed: () {
+                        Feedback.tap();
+                        setState(() => _revealed = true);
+                      },
+                      child: const Text('Tap to Reveal Balance'),
+                    ),
+                ],
+              ),
+            ),
+            const Spacer(),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppConfig.primary,
+                  minimumSize: const Size.fromHeight(50),
+                ),
+                onPressed: () => context.pop(),
+                child: const Text('DONE',
+                    style: TextStyle(fontWeight: FontWeight.bold)),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -1393,7 +1801,7 @@ class ResultScreen extends StatelessWidget {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 13. HISTORY SCREEN
+// 14. HISTORY SCREEN
 // ═════════════════════════════════════════════════════════════════
 class HistoryScreen extends ConsumerWidget {
   const HistoryScreen({super.key});
@@ -1410,17 +1818,27 @@ class HistoryScreen extends ConsumerWidget {
               itemBuilder: (_, i) {
                 final t = txns[i];
                 final c = t['type'] == 'credit';
+                final failed = t['status'] == 'failed';
                 return ListTile(
                   leading: Icon(
-                    c ? Icons.arrow_downward : Icons.arrow_upward,
-                    color: c ? AppConfig.secondary : AppConfig.primary,
+                    failed
+                        ? Icons.close
+                        : c
+                            ? Icons.arrow_downward
+                            : Icons.arrow_upward,
+                    color: failed
+                        ? AppConfig.danger
+                        : c
+                            ? AppConfig.secondary
+                            : AppConfig.primary,
                   ),
                   title: Text(t['payee'] ?? ''),
-                  subtitle:
-                      Text(Fmt.dateLong(DateTime.parse(t['createdAt']))),
+                  subtitle: Text(Fmt.dateLong(DateTime.parse(t['createdAt']))),
                   trailing: Text(
                     '${c ? '+' : '-'}${Fmt.money(t['amount'])}',
-                    style: const TextStyle(fontWeight: FontWeight.bold),
+                    style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: failed ? Colors.grey : null),
                   ),
                 );
               },
@@ -1430,7 +1848,7 @@ class HistoryScreen extends ConsumerWidget {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 14. RECEIVE SCREEN
+// 15. RECEIVE SCREEN
 // ═════════════════════════════════════════════════════════════════
 class ReceiveScreen extends StatelessWidget {
   const ReceiveScreen({super.key});
@@ -1477,7 +1895,7 @@ class ReceiveScreen extends StatelessWidget {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 15. REWARDS SCREEN
+// 16. REWARDS SCREEN
 // ═════════════════════════════════════════════════════════════════
 class RewardsScreen extends StatefulWidget {
   const RewardsScreen({super.key});
@@ -1557,7 +1975,7 @@ class _RewardsScreenState extends State<RewardsScreen> {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 16. SETTINGS SCREEN
+// 17. SETTINGS SCREEN
 // ═════════════════════════════════════════════════════════════════
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
@@ -1623,7 +2041,7 @@ class SettingsScreen extends ConsumerWidget {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 17. BILLS SCREEN
+// 18. BILLS SCREEN
 // ═════════════════════════════════════════════════════════════════
 class BillsScreen extends StatelessWidget {
   const BillsScreen({super.key});
@@ -1659,7 +2077,7 @@ class BillsScreen extends StatelessWidget {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 18. BANKS SCREEN
+// 19. BANKS SCREEN
 // ═════════════════════════════════════════════════════════════════
 class BanksScreen extends StatelessWidget {
   const BanksScreen({super.key});
@@ -1692,7 +2110,7 @@ class BanksScreen extends StatelessWidget {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 19. PAY CONTACT SCREEN
+// 20. PAY CONTACT SCREEN
 // ═════════════════════════════════════════════════════════════════
 class PayContactScreen extends StatelessWidget {
   const PayContactScreen({super.key});
@@ -1725,7 +2143,7 @@ class PayContactScreen extends StatelessWidget {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 20. PAY UPI SCREEN
+// 21. PAY UPI SCREEN
 // ═════════════════════════════════════════════════════════════════
 class PayUpiScreen extends StatefulWidget {
   const PayUpiScreen({super.key});
@@ -1771,30 +2189,6 @@ class _PayUpiScreenState extends State<PayUpiScreen> {
                 }
               },
             ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
- // ═════════════════════════════════════════════════════════════════
-// 21. NOTIFICATIONS SCREEN
-// ═════════════════════════════════════════════════════════════════
-class NotificationsScreen extends StatelessWidget {
-  const NotificationsScreen({super.key});
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Notifications')),
-      body: const Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(Icons.notifications_none, size: 64, color: Colors.grey),
-            SizedBox(height: 16),
-            Text('No new notifications',
-                style: TextStyle(fontSize: 16, color: Colors.grey)),
           ],
         ),
       ),
