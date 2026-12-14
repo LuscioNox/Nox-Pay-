@@ -25,6 +25,16 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-
+
       - name: Force Create All Missing Android Files & Logo
         run: |
           # 1. Create Folders
@@ -48,10 +58,11 @@ jobs:
           distributionUrl=https\://services.gradle.org/distributions/gradle-8.4-all.zip
           EOF
 
-          # 3. Root build.gradle.kts
+          # 3. Root build.gradle.kts (WITH GOOGLE MAVEN MIRROR)
           cat > android/build.gradle.kts <<'EOF'
           allprojects {
               repositories {
+                  maven { url = uri("https://maven-central-eu.storage-download.googleapis.com/maven2/") }
                   google()
                   mavenCentral()
               }
@@ -76,7 +87,7 @@ jobs:
           }
           EOF
 
-          # 4. settings.gradle.kts
+          # 4. settings.gradle.kts (WITH GOOGLE MAVEN MIRROR)
           cat > android/settings.gradle.kts <<'EOF'
           pluginManagement {
               val flutterSdkPath = run {
@@ -88,6 +99,7 @@ jobs:
               }
               includeBuild("$flutterSdkPath/packages/flutter_tools/gradle")
               repositories {
+                  maven { url = uri("https://maven-central-eu.storage-download.googleapis.com/maven2/") }
                   google()
                   mavenCentral()
                   gradlePluginPortal()
