@@ -694,7 +694,7 @@ class _HomeShellState extends State<HomeShell> {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 6. HOME SCREEN (PhonePe-style with Money Transfers + Recharge Grid)
+// 6. HOME SCREEN (PhonePe-style)
 // ═════════════════════════════════════════════════════════════════
 class HomeScreen extends ConsumerWidget {
   const HomeScreen({super.key});
@@ -711,7 +711,6 @@ class HomeScreen extends ConsumerWidget {
         child: ListView(
           padding: EdgeInsets.zero,
           children: [
-            // Top Profile Bar
             Container(
               padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
               color: Colors.white,
@@ -743,8 +742,6 @@ class HomeScreen extends ConsumerWidget {
                 ],
               ),
             ),
-
-            // Wallet Balance Card (Purple gradient)
             Container(
               margin: const EdgeInsets.all(16),
               padding: const EdgeInsets.all(20),
@@ -784,8 +781,6 @@ class HomeScreen extends ConsumerWidget {
                 ],
               ),
             ),
-
-            // Money Transfers Section
             Container(
               margin: const EdgeInsets.symmetric(horizontal: 16),
               padding: const EdgeInsets.all(16),
@@ -815,10 +810,7 @@ class HomeScreen extends ConsumerWidget {
                 ],
               ),
             ),
-
             const SizedBox(height: 12),
-
-            // Recharge & Bills
             Container(
               margin: const EdgeInsets.symmetric(horizontal: 16),
               padding: const EdgeInsets.all(16),
@@ -849,10 +841,7 @@ class HomeScreen extends ConsumerWidget {
                 ],
               ),
             ),
-
             const SizedBox(height: 12),
-
-            // Offers / Refer & Earn
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Row(
@@ -867,10 +856,7 @@ class HomeScreen extends ConsumerWidget {
                 ],
               ),
             ),
-
             const SizedBox(height: 12),
-
-            // Recent Transactions
             Container(
               margin: const EdgeInsets.symmetric(horizontal: 16),
               padding: const EdgeInsets.all(16),
@@ -924,7 +910,6 @@ class HomeScreen extends ConsumerWidget {
                 ],
               ),
             ),
-
             const SizedBox(height: 100),
           ],
         ),
@@ -1565,7 +1550,6 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
       body: SafeArea(
         child: Column(
           children: [
-            // Green Header
             Container(
               width: double.infinity,
               padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
@@ -1597,12 +1581,10 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
                 ],
               ),
             ),
-
             Expanded(
               child: SingleChildScrollView(
                 child: Column(
                   children: [
-                    // Paid to card
                     Container(
                       margin: const EdgeInsets.all(12),
                       padding: const EdgeInsets.all(20),
@@ -1657,8 +1639,6 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
                         ],
                       ),
                     ),
-
-                    // Transfer Details
                     Container(
                       margin: const EdgeInsets.symmetric(horizontal: 12),
                       padding: const EdgeInsets.all(16),
@@ -1691,8 +1671,6 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
                         ],
                       ),
                     ),
-
-                    // Actions row
                     Container(
                       margin: const EdgeInsets.all(12),
                       padding: const EdgeInsets.symmetric(vertical: 16),
@@ -1715,8 +1693,6 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
                         ],
                       ),
                     ),
-
-                    // Support
                     Container(
                       margin: const EdgeInsets.symmetric(horizontal: 12),
                       padding: const EdgeInsets.all(14),
@@ -1736,8 +1712,6 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
                         ],
                       ),
                     ),
-
-                    // Powered by
                     const Padding(
                       padding: EdgeInsets.all(20),
                       child: Column(
@@ -1769,8 +1743,6 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
                 ),
               ),
             ),
-
-            // DONE button
             Container(
               width: double.infinity,
               padding: const EdgeInsets.all(16),
@@ -1895,7 +1867,6 @@ class _CheckBalanceScreenState extends State<CheckBalanceScreen>
                             fontWeight: FontWeight.w600,
                             color: Colors.white)),
                     const SizedBox(height: 40),
-
                     Container(
                       padding: const EdgeInsets.all(20),
                       decoration: BoxDecoration(
@@ -1947,9 +1918,7 @@ class _CheckBalanceScreenState extends State<CheckBalanceScreen>
                         ],
                       ),
                     ),
-
                     const SizedBox(height: 40),
-
                     const Align(
                       alignment: Alignment.centerLeft,
                       child: Text('Sponsored Links',
@@ -1968,7 +1937,6 @@ class _CheckBalanceScreenState extends State<CheckBalanceScreen>
                         _sponsored('A23 Rummy', Icons.style, Colors.brown),
                       ],
                     ),
-
                     const SizedBox(height: 24),
                     Container(
                       padding: const EdgeInsets.all(16),
@@ -2031,9 +1999,10 @@ class _CheckBalanceScreenState extends State<CheckBalanceScreen>
       ],
     );
   }
+}
 
-  // ═════════════════════════════════════════════════════════════════
-// 14. HISTORY SCREEN (PhonePe Purple Theme)
+// ═════════════════════════════════════════════════════════════════
+// 14. HISTORY SCREEN
 // ═════════════════════════════════════════════════════════════════
 class HistoryScreen extends ConsumerWidget {
   const HistoryScreen({super.key});
@@ -2551,5 +2520,4 @@ class _PayUpiScreenState extends State<PayUpiScreen> {
       ),
     );
   }
-}
 }
