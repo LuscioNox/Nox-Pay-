@@ -67,6 +67,12 @@ class AppTheme {
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
         ),
       ),
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: isLight ? const Color(0xFFF1F5F9) : const Color(0xFF1E293B),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
+      ),
     );
   }
 }
@@ -121,7 +127,8 @@ class SecurityService {
       final n = f + 1;
       await _s.write(key: _failK, value: '$n');
       if (n >= 3) {
-        await _s.write(key: _lockK, value: DateTime.now().add(const Duration(seconds: 30)).toIso8601String());
+        await _s.write(key: _lockK,
+            value: DateTime.now().add(const Duration(seconds: 30)).toIso8601String());
       }
     }
     return ok;
@@ -209,13 +216,17 @@ class Seed {
       'id': 'c2', 'name': 'Rohit Verma', 'phone': '9820022222',
       'upi': 'rohit@noxpay', 'color': 0xFF00B8A9,
     });
+    await Hive.box('contacts').put('c3', {
+      'id': 'c3', 'name': 'Ananya Iyer', 'phone': '9820033333',
+      'upi': 'ananya@noxpay', 'color': 0xFFF6416C,
+    });
     final now = DateTime.now();
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 6; i++) {
       await Hive.box('txns').put('tx$i', {
         'id': 'tx$i',
         'type': i % 2 == 0 ? 'debit' : 'credit',
-        'amount': [100.0, 250.0, 500.0, 1200.0, 75.0][i],
-        'payee': ['Priya Patel', 'Rohit Verma', 'Swiggy', 'Amazon', 'Uber'][i],
+        'amount': [100.0, 250.0, 500.0, 1200.0, 75.0, 300.0][i],
+        'payee': ['Priya Patel', 'Rohit Verma', 'Swiggy', 'Amazon', 'Uber', 'Ananya Iyer'][i],
         'upi': 'test@noxpay',
         'note': 'Test',
         'status': 'success',
@@ -225,6 +236,10 @@ class Seed {
     await Hive.box('offers').put('o1', {
       'id': 'o1', 'title': 'Flat ₹50 Cashback', 'desc': 'On recharge ₹199+',
       'color': 0xFF6C63FF, 'emoji': '💸',
+    });
+    await Hive.box('offers').put('o2', {
+      'id': 'o2', 'title': '10% Cashback', 'desc': 'Pay electricity bill',
+      'color': 0xFF00B8A9, 'emoji': '⚡',
     });
     await Hive.box('rewards').put('state', {'cashback': 245.0});
   }
@@ -264,6 +279,7 @@ final routerP = Provider<GoRouter>((ref) {
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
   final dir = await getApplicationDocumentsDirectory();
   Hive.init(dir.path);
   await Future.wait([
@@ -305,13 +321,21 @@ class AppButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return SizedBox(
       width: double.infinity,
-      child: FilledButton.icon(
+      child: FilledButton(
         onPressed: () {
           Feedback.tap();
           onTap?.call();
         },
-        icon: icon != null ? Icon(icon, size: 18) : const SizedBox.shrink(),
-        label: Text(label),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            if (icon != null) ...[
+              Icon(icon, size: 18),
+              const SizedBox(width: 8),
+            ],
+            Text(label),
+          ],
+        ),
       ),
     );
   }
@@ -323,11 +347,13 @@ class AppLogo extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: size, height: size,
+      width: size,
+      height: size,
       decoration: BoxDecoration(
         gradient: const LinearGradient(
           colors: [AppConfig.primary, AppConfig.secondary],
-          begin: Alignment.topLeft, end: Alignment.bottomRight,
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
         ),
         borderRadius: BorderRadius.circular(size * 0.28),
       ),
@@ -348,8 +374,13 @@ class DemoBadge extends StatelessWidget {
         color: AppConfig.warning.withOpacity(0.15),
         borderRadius: BorderRadius.circular(6),
       ),
-      child: const Text('DEMO MODE',
-          style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: AppConfig.warning)),
+      child: const Text(
+        'DEMO MODE',
+        style: TextStyle(
+            fontSize: 10,
+            fontWeight: FontWeight.w800,
+            color: AppConfig.warning),
+      ),
     );
   }
 }
@@ -402,7 +433,7 @@ class _SplashScreenState extends State<SplashScreen> {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 2. ONBOARDING
+// 2. ONBOARDING SCREEN
 // ═════════════════════════════════════════════════════════════════
 class OnboardingScreen extends StatefulWidget {
   const OnboardingScreen({super.key});
@@ -415,6 +446,12 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   int _page = 0;
   final _titles = ['Pay Anyone, Instantly', 'Bank-Grade Security', 'Rewards on Every Pay'];
   final _emojis = ['💸', '🔒', '🎁'];
+
+  @override
+  void dispose() {
+    _pc.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -472,7 +509,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 3. PHONE
+// 3. PHONE SCREEN
 // ═════════════════════════════════════════════════════════════════
 class PhoneScreen extends StatefulWidget {
   const PhoneScreen({super.key});
@@ -482,8 +519,12 @@ class PhoneScreen extends StatefulWidget {
 
 class _PhoneScreenState extends State<PhoneScreen> {
   final _c = TextEditingController();
+
   @override
-  void dispose() { _c.dispose(); super.dispose(); }
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -498,14 +539,25 @@ class _PhoneScreenState extends State<PhoneScreen> {
                 style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
             const SizedBox(height: 32),
             TextField(
-              controller: _c, keyboardType: TextInputType.phone, maxLength: 10,
-              decoration: const InputDecoration(prefixText: '+91 ', counterText: ''),
+              controller: _c,
+              keyboardType: TextInputType.phone,
+              maxLength: 10,
+              decoration: const InputDecoration(
+                prefixText: '+91 ',
+                counterText: '',
+                hintText: '9876543210',
+              ),
             ),
             const Spacer(),
             AppButton(
               label: 'Continue',
               onTap: () {
-                if (_c.text.length == 10) context.go('/otp/${_c.text}');
+                if (_c.text.length == 10) {
+                  context.go('/otp/${_c.text}');
+                } else {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Enter 10 digit number')));
+                }
               },
             ),
           ],
@@ -516,7 +568,7 @@ class _PhoneScreenState extends State<PhoneScreen> {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 4. OTP
+// 4. OTP SCREEN
 // ═════════════════════════════════════════════════════════════════
 class OtpScreen extends StatefulWidget {
   final String phone;
@@ -527,8 +579,12 @@ class OtpScreen extends StatefulWidget {
 
 class _OtpScreenState extends State<OtpScreen> {
   final _c = TextEditingController();
+
   @override
-  void dispose() { _c.dispose(); super.dispose(); }
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -537,23 +593,31 @@ class _OtpScreenState extends State<OtpScreen> {
       body: Padding(
         padding: const EdgeInsets.all(24.0),
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text('Sent to +91 ${widget.phone}',
                 style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
             const SizedBox(height: 8),
             const Text('Demo OTP: 123456',
-                style: TextStyle(color: AppConfig.primary, fontWeight: FontWeight.bold)),
+                style: TextStyle(
+                    color: AppConfig.primary, fontWeight: FontWeight.bold)),
             const SizedBox(height: 32),
             TextField(
-              controller: _c, keyboardType: TextInputType.number, maxLength: 6,
-              textAlign: TextAlign.center, style: const TextStyle(fontSize: 24, letterSpacing: 8),
-              decoration: const InputDecoration(counterText: ''),
+              controller: _c,
+              keyboardType: TextInputType.number,
+              maxLength: 6,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                  fontSize: 24, letterSpacing: 8, fontWeight: FontWeight.bold),
+              decoration: const InputDecoration(counterText: '', hintText: '••••••'),
               onChanged: (v) {
                 if (v.length == 6) {
                   if (v == AppConfig.mockOtp) {
                     Repo.instance.setLoggedIn(true);
                     context.go('/app');
                   } else {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Invalid OTP')));
                     _c.clear();
                   }
                 }
@@ -567,7 +631,7 @@ class _OtpScreenState extends State<OtpScreen> {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 5. HOME SHELL
+// 5. HOME SHELL (Bottom Navigation)
 // ═════════════════════════════════════════════════════════════════
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key});
@@ -578,7 +642,11 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
   final _screens = const [
-    HomeScreen(), HistoryScreen(), SizedBox(), RewardsScreen(), SettingsScreen(),
+    HomeScreen(),
+    HistoryScreen(),
+    SizedBox(),
+    RewardsScreen(),
+    SettingsScreen(),
   ];
 
   @override
@@ -587,7 +655,9 @@ class _HomeShellState extends State<HomeShell> {
       body: _screens[_index],
       bottomNavigationBar: BottomAppBar(
         shape: const CircularNotchedRectangle(),
-        notchMargin: 8, height: 70, padding: EdgeInsets.zero,
+        notchMargin: 8,
+        height: 70,
+        padding: EdgeInsets.zero,
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceAround,
           children: [
@@ -611,12 +681,19 @@ class _HomeShellState extends State<HomeShell> {
   Widget _nav(int i, IconData icon, String label) {
     final sel = _index == i;
     return GestureDetector(
-      onTap: () => setState(() => _index = i),
+      onTap: () {
+        Feedback.tap();
+        setState(() => _index = i);
+      },
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           Icon(icon, color: sel ? AppConfig.primary : Colors.grey, size: 26),
-          Text(label, style: TextStyle(fontSize: 10, color: sel ? AppConfig.primary : Colors.grey)),
+          const SizedBox(height: 4),
+          Text(label,
+              style: TextStyle(
+                  fontSize: 10,
+                  color: sel ? AppConfig.primary : Colors.grey)),
         ],
       ),
     );
@@ -628,12 +705,14 @@ class _HomeShellState extends State<HomeShell> {
 // ═════════════════════════════════════════════════════════════════
 class HomeScreen extends ConsumerWidget {
   const HomeScreen({super.key});
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final bal = ref.watch(balanceP);
     final txns = ref.watch(txnsP);
     final user = Repo.instance.profile();
     final contacts = Repo.instance.contacts();
+    final offers = Repo.instance.offers();
 
     return Scaffold(
       body: SafeArea(
@@ -648,7 +727,8 @@ class HomeScreen extends ConsumerWidget {
                   children: [
                     const Text('Hello,', style: TextStyle(color: Colors.grey)),
                     Text(user['name'] ?? 'User',
-                        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                        style: const TextStyle(
+                            fontSize: 18, fontWeight: FontWeight.bold)),
                   ],
                 ),
                 const DemoBadge(),
@@ -670,7 +750,9 @@ class HomeScreen extends ConsumerWidget {
                   const SizedBox(height: 8),
                   Text(Fmt.money(bal),
                       style: const TextStyle(
-                          fontSize: 32, fontWeight: FontWeight.w800, color: Colors.white)),
+                          fontSize: 32,
+                          fontWeight: FontWeight.w800,
+                          color: Colors.white)),
                 ],
               ),
             ),
@@ -678,12 +760,105 @@ class HomeScreen extends ConsumerWidget {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceAround,
               children: [
-                _action(Icons.qr_code_scanner, 'Scan', () => context.push('/scan')),
-                _action(Icons.person_add, 'Contact', () => context.push('/pay-contact')),
-                _action(Icons.alternate_email, 'UPI', () => context.push('/pay-upi')),
-                _action(Icons.qr_code, 'Receive', () => context.push('/receive')),
+                _action(Icons.qr_code_scanner, 'Scan',
+                    () => context.push('/scan')),
+                _action(Icons.person_add, 'Contact',
+                    () => context.push('/pay-contact')),
+                _action(Icons.alternate_email, 'UPI',
+                    () => context.push('/pay-upi')),
+                _action(Icons.qr_code, 'Receive',
+                    () => context.push('/receive')),
               ],
             ),
+            const SizedBox(height: 20),
+            if (offers.isNotEmpty)
+              SizedBox(
+                height: 90,
+                child: ListView.builder(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: offers.length,
+                  itemBuilder: (_, i) {
+                    final o = offers[i];
+                    final c = Color(o['color'] as int? ?? 0xFF6C63FF);
+                    return Container(
+                      width: 220,
+                      margin: const EdgeInsets.only(right: 12),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: c.withOpacity(0.1),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: c.withOpacity(0.3)),
+                      ),
+                      child: Row(
+                        children: [
+                          Text(o['emoji'] ?? '🎁',
+                              style: const TextStyle(fontSize: 28)),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(o['title'] ?? '',
+                                    style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        color: c)),
+                                Text(o['desc'] ?? '',
+                                    style: const TextStyle(
+                                        fontSize: 11, color: Colors.grey)),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+            const SizedBox(height: 20),
+            if (contacts.isNotEmpty) ...[
+              const Text('Send Again',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 8),
+              SizedBox(
+                height: 80,
+                child: ListView.builder(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: contacts.length,
+                  itemBuilder: (_, i) {
+                    final c = contacts[i];
+                    final col = Color(c['color'] as int? ?? 0xFF6C63FF);
+                    return GestureDetector(
+                      onTap: () => context.push('/amount', extra: c),
+                      child: Container(
+                        width: 70,
+                        margin: const EdgeInsets.only(right: 10),
+                        child: Column(
+                          children: [
+                            CircleAvatar(
+                              radius: 24,
+                              backgroundColor: col.withOpacity(0.2),
+                              child: Text(
+                                (c['name'] ?? 'U').toString()[0],
+                                style: TextStyle(
+                                    fontWeight: FontWeight.bold, color: col),
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              (c['name'] ?? '').toString().split(' ')[0],
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
             const SizedBox(height: 20),
             const Text('Recent Transactions',
                 style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
@@ -694,14 +869,22 @@ class HomeScreen extends ConsumerWidget {
                 contentPadding: EdgeInsets.zero,
                 leading: CircleAvatar(
                   backgroundColor:
-                      (isCredit ? AppConfig.secondary : AppConfig.primary).withOpacity(0.1),
-                  child: Icon(isCredit ? Icons.arrow_downward : Icons.arrow_upward,
-                      color: isCredit ? AppConfig.secondary : AppConfig.primary),
+                      (isCredit ? AppConfig.secondary : AppConfig.primary)
+                          .withOpacity(0.1),
+                  child: Icon(
+                    isCredit ? Icons.arrow_downward : Icons.arrow_upward,
+                    color: isCredit ? AppConfig.secondary : AppConfig.primary,
+                  ),
                 ),
                 title: Text(t['payee'] ?? ''),
                 subtitle: Text(Fmt.relativeDate(DateTime.parse(t['createdAt']))),
-                trailing: Text('${isCredit ? '+' : '-'}${Fmt.money(t['amount'])}',
-                    style: const TextStyle(fontWeight: FontWeight.bold)),
+                trailing: Text(
+                  '${isCredit ? '+' : '-'}${Fmt.money(t['amount'])}',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: isCredit ? AppConfig.secondary : null,
+                  ),
+                ),
               );
             }),
           ],
@@ -712,7 +895,10 @@ class HomeScreen extends ConsumerWidget {
 
   Widget _action(IconData icon, String label, VoidCallback onTap) {
     return GestureDetector(
-      onTap: onTap,
+      onTap: () {
+        Feedback.tap();
+        onTap();
+      },
       child: Column(
         children: [
           Container(
@@ -736,32 +922,42 @@ class HomeScreen extends ConsumerWidget {
 // ═════════════════════════════════════════════════════════════════
 class ScanScreen extends StatelessWidget {
   const ScanScreen({super.key});
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.black,
-      appBar: AppBar(backgroundColor: Colors.transparent, foregroundColor: Colors.white,
+      appBar: AppBar(
+          backgroundColor: Colors.transparent,
+          foregroundColor: Colors.white,
           title: const Text('Scan QR')),
       body: Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Container(
-              width: 250, height: 250,
+              width: 250,
+              height: 250,
               decoration: BoxDecoration(
                 border: Border.all(color: Colors.white54, width: 2),
                 borderRadius: BorderRadius.circular(24),
               ),
-              child: const Center(child: Icon(Icons.qr_code_scanner, size: 80, color: Colors.white54)),
+              child: const Center(
+                child: Icon(Icons.qr_code_scanner,
+                    size: 80, color: Colors.white54),
+              ),
             ),
             const SizedBox(height: 40),
-            const Text('Align QR code within the frame', style: TextStyle(color: Colors.white)),
+            const Text('Align QR code within the frame',
+                style: TextStyle(color: Colors.white)),
             const SizedBox(height: 40),
             ElevatedButton.icon(
               onPressed: () {
                 Feedback.success();
                 context.push('/payee', extra: {
-                  'name': 'Priya Patel', 'upi': 'priya@noxpay', 'color': 0xFF6C63FF,
+                  'name': 'Priya Patel',
+                  'upi': 'priya@noxpay',
+                  'color': 0xFF6C63FF,
                 });
               },
               icon: const Icon(Icons.camera_alt),
@@ -775,7 +971,7 @@ class ScanScreen extends StatelessWidget {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 8. PAYEE CONFIRM
+// 8. PAYEE CONFIRM SCREEN
 // ═════════════════════════════════════════════════════════════════
 class PayeeConfirmScreen extends StatelessWidget {
   final Map<String, dynamic>? payee;
@@ -783,7 +979,9 @@ class PayeeConfirmScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (payee == null) return const Scaffold(body: Center(child: Text('Invalid')));
+    if (payee == null) {
+      return const Scaffold(body: Center(child: Text('Invalid')));
+    }
     final color = Color(payee!['color'] as int? ?? 0xFF6C63FF);
     return Scaffold(
       appBar: AppBar(title: const Text('Confirm Payee')),
@@ -795,14 +993,23 @@ class PayeeConfirmScreen extends StatelessWidget {
             CircleAvatar(
               radius: 50,
               backgroundColor: color.withOpacity(0.2),
-              child: Text((payee!['name'] ?? 'U').toString()[0],
-                  style: TextStyle(fontSize: 40, color: color, fontWeight: FontWeight.bold)),
+              child: Text(
+                (payee!['name'] ?? 'U').toString()[0],
+                style: TextStyle(
+                    fontSize: 40, color: color, fontWeight: FontWeight.bold),
+              ),
             ),
             const SizedBox(height: 24),
-            Text(payee!['name'] ?? '', style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
-            Text(payee!['upi'] ?? '', style: const TextStyle(color: Colors.grey)),
+            Text(payee!['name'] ?? '',
+                style:
+                    const TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
+            const SizedBox(height: 8),
+            Text(payee!['upi'] ?? '',
+                style: const TextStyle(fontSize: 16, color: Colors.grey)),
             const Spacer(),
-            AppButton(label: 'Proceed to Pay', onTap: () => context.push('/amount', extra: payee)),
+            AppButton(
+                label: 'Proceed to Pay',
+                onTap: () => context.push('/amount', extra: payee)),
             const SizedBox(height: 20),
           ],
         ),
@@ -826,7 +1033,10 @@ class _AmountScreenState extends State<AmountScreen> {
   final _noteC = TextEditingController();
 
   @override
-  void dispose() { _noteC.dispose(); super.dispose(); }
+  void dispose() {
+    _noteC.dispose();
+    super.dispose();
+  }
 
   void _key(String v) {
     Feedback.tap();
@@ -844,17 +1054,19 @@ class _AmountScreenState extends State<AmountScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text('Pay ${widget.payee['name']}')),
+      appBar: AppBar(title: Text('Pay ${widget.payee['name'] ?? ''}')),
       body: Column(
         children: [
           const SizedBox(height: 30),
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              const Text('₹', style: TextStyle(fontSize: 40, fontWeight: FontWeight.w600)),
+              const Text('₹',
+                  style: TextStyle(fontSize: 40, fontWeight: FontWeight.w600)),
               const SizedBox(width: 8),
               Text(_amt.isEmpty ? '0' : _amt,
-                  style: const TextStyle(fontSize: 56, fontWeight: FontWeight.w800)),
+                  style:
+                      const TextStyle(fontSize: 56, fontWeight: FontWeight.w800)),
             ],
           ),
           Padding(
@@ -862,23 +1074,36 @@ class _AmountScreenState extends State<AmountScreen> {
             child: TextField(
               controller: _noteC,
               textAlign: TextAlign.center,
-              decoration: const InputDecoration(hintText: 'Add a note (optional)'),
+              decoration:
+                  const InputDecoration(hintText: 'Add a note (optional)'),
             ),
           ),
           const Spacer(),
-          for (var row in [['1','2','3'],['4','5','6'],['7','8','9'],['.','0','<']])
+          for (var row in [
+            ['1', '2', '3'],
+            ['4', '5', '6'],
+            ['7', '8', '9'],
+            ['.', '0', '<'],
+          ])
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: row.map((k) => InkWell(
-                onTap: () => _key(k),
-                child: SizedBox(
-                  width: 70, height: 60,
-                  child: Center(
-                    child: k == '<' ? const Icon(Icons.backspace_outlined)
-                        : Text(k, style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w600)),
-                  ),
-                ),
-              )).toList(),
+              children: row
+                  .map((k) => InkWell(
+                        onTap: () => _key(k),
+                        child: SizedBox(
+                          width: 70,
+                          height: 60,
+                          child: Center(
+                            child: k == '<'
+                                ? const Icon(Icons.backspace_outlined)
+                                : Text(k,
+                                    style: const TextStyle(
+                                        fontSize: 28,
+                                        fontWeight: FontWeight.w600)),
+                          ),
+                        ),
+                      ))
+                  .toList(),
             ),
           Padding(
             padding: const EdgeInsets.all(20),
@@ -886,9 +1111,20 @@ class _AmountScreenState extends State<AmountScreen> {
               label: 'Pay Securely',
               onTap: () {
                 final amt = double.tryParse(_amt) ?? 0;
-                if (amt <= 0 || amt > Repo.instance.balance()) return;
+                if (amt <= 0) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Enter valid amount')));
+                  return;
+                }
+                if (amt > Repo.instance.balance()) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Insufficient balance')));
+                  return;
+                }
                 context.push('/pin', extra: {
-                  'payee': widget.payee, 'amount': amt, 'note': _noteC.text,
+                  'payee': widget.payee,
+                  'amount': amt,
+                  'note': _noteC.text,
                 });
               },
             ),
@@ -930,35 +1166,69 @@ class _PinScreenState extends State<PinScreen> {
   void _key(String v) {
     Feedback.tap();
     if (_pin.length >= 4) return;
-    setState(() { _err = null; _pin += v; });
-    if (_pin.length == 4) Timer(const Duration(milliseconds: 200), _proc);
+    setState(() {
+      _err = null;
+      _pin += v;
+    });
+    if (_pin.length == 4) {
+      Timer(const Duration(milliseconds: 200), _proc);
+    }
+  }
+
+  void _del() {
+    Feedback.tap();
+    if (_pin.isNotEmpty) {
+      setState(() => _pin = _pin.substring(0, _pin.length - 1));
+    }
   }
 
   Future<void> _proc() async {
     if (_creating) {
       if (!_confirming) {
-        setState(() { _first = _pin; _pin = ''; _confirming = true; });
+        setState(() {
+          _first = _pin;
+          _pin = '';
+          _confirming = true;
+        });
       } else {
         if (_pin == _first) {
           await SecurityService.instance.setPin(_pin);
-          if (mounted) context.pushReplacement('/processing', extra: widget.flow);
+          Feedback.success();
+          if (mounted) {
+            context.pushReplacement('/processing', extra: widget.flow);
+          }
         } else {
-          setState(() { _err = 'PINs do not match'; _pin = ''; _confirming = false; _first = ''; });
+          Feedback.error();
+          setState(() {
+            _err = 'PINs do not match';
+            _pin = '';
+            _confirming = false;
+            _first = '';
+          });
         }
       }
     } else {
       final ok = await SecurityService.instance.verifyPin(_pin);
       if (ok) {
-        if (mounted) context.pushReplacement('/processing', extra: widget.flow);
+        Feedback.success();
+        if (mounted) {
+          context.pushReplacement('/processing', extra: widget.flow);
+        }
       } else {
-        setState(() { _pin = ''; _err = 'Incorrect PIN'; });
+        Feedback.error();
+        final lock = await SecurityService.instance.lockUntil();
+        setState(() {
+          _pin = '';
+          _err = lock != null ? 'Locked for 30 seconds' : 'Incorrect PIN';
+        });
       }
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final title = _creating ? (_confirming ? 'Confirm PIN' : 'Create PIN') : 'Enter PIN';
+    final title =
+        _creating ? (_confirming ? 'Confirm PIN' : 'Create PIN') : 'Enter PIN';
     return Scaffold(
       appBar: AppBar(title: Text(title)),
       body: Column(
@@ -971,36 +1241,42 @@ class _PinScreenState extends State<PinScreen> {
             ),
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
-            children: List.generate(4, (i) => Container(
-              margin: const EdgeInsets.symmetric(horizontal: 10),
-              width: 20, height: 20,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: i < _pin.length ? AppConfig.primary : Colors.transparent,
-                border: Border.all(color: AppConfig.primary, width: 2),
+            children: List.generate(
+              4,
+              (i) => Container(
+                margin: const EdgeInsets.symmetric(horizontal: 10),
+                width: 20,
+                height: 20,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: i < _pin.length ? AppConfig.primary : Colors.transparent,
+                  border: Border.all(color: AppConfig.primary, width: 2),
+                ),
               ),
-            )),
+            ),
           ),
           const SizedBox(height: 60),
-          for (var row in [['1','2','3'],['4','5','6'],['7','8','9'],['','0','<']])
+          for (var row in [
+            ['1', '2', '3'],
+            ['4', '5', '6'],
+            ['7', '8', '9'],
+            ['', '0', '<'],
+          ])
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
               children: row.map((k) {
                 if (k.isEmpty) return const SizedBox(width: 70, height: 60);
                 return InkWell(
-                  onTap: () {
-                    Feedback.tap();
-                    if (k == '<') {
-                      if (_pin.isNotEmpty) setState(() => _pin = _pin.substring(0, _pin.length - 1));
-                    } else {
-                      _key(k);
-                    }
-                  },
+                  onTap: () => k == '<' ? _del() : _key(k),
                   child: SizedBox(
-                    width: 70, height: 60,
+                    width: 70,
+                    height: 60,
                     child: Center(
-                      child: k == '<' ? const Icon(Icons.backspace_outlined)
-                          : Text(k, style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w600)),
+                      child: k == '<'
+                          ? const Icon(Icons.backspace_outlined)
+                          : Text(k,
+                              style: const TextStyle(
+                                  fontSize: 28, fontWeight: FontWeight.w600)),
                     ),
                   ),
                 );
@@ -1039,9 +1315,12 @@ class _ProcessingScreenState extends State<ProcessingScreen> {
     if (ok) await Repo.instance.setBalance(bal - amount);
     final txn = {
       'id': 'txn_${DateTime.now().millisecondsSinceEpoch}',
-      'type': 'debit', 'amount': amount,
-      'payee': payee['name'] ?? '', 'upi': payee['upi'] ?? '',
-      'note': note, 'status': ok ? 'success' : 'failed',
+      'type': 'debit',
+      'amount': amount,
+      'payee': payee['name'] ?? '',
+      'upi': payee['upi'] ?? '',
+      'note': note,
+      'status': ok ? 'success' : 'failed',
       'createdAt': DateTime.now().toIso8601String(),
     };
     await Repo.instance.addTxn(txn);
@@ -1088,14 +1367,21 @@ class ResultScreen extends StatelessWidget {
             children: [
               const Spacer(),
               Icon(ok ? Icons.check_circle : Icons.cancel,
-                  size: 100, color: ok ? AppConfig.secondary : AppConfig.danger),
+                  size: 100,
+                  color: ok ? AppConfig.secondary : AppConfig.danger),
               const SizedBox(height: 20),
               Text(ok ? 'Payment Successful' : 'Payment Failed',
-                  style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800,
+                  style: TextStyle(
+                      fontSize: 24,
+                      fontWeight: FontWeight.w800,
                       color: ok ? AppConfig.secondary : AppConfig.danger)),
               const SizedBox(height: 8),
-              Text(Fmt.money(t['amount']), style: const TextStyle(fontSize: 36, fontWeight: FontWeight.w800)),
-              Text('To ${t['payee']}', style: const TextStyle(color: Colors.grey)),
+              Text(Fmt.money(t['amount']),
+                  style: const TextStyle(
+                      fontSize: 36, fontWeight: FontWeight.w800)),
+              const SizedBox(height: 8),
+              Text('To ${t['payee']}',
+                  style: const TextStyle(fontSize: 16, color: Colors.grey)),
               const Spacer(),
               AppButton(label: 'Back to Home', onTap: () => context.go('/app')),
             ],
@@ -1107,39 +1393,48 @@ class ResultScreen extends StatelessWidget {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 13. HISTORY
+// 13. HISTORY SCREEN
 // ═════════════════════════════════════════════════════════════════
 class HistoryScreen extends ConsumerWidget {
   const HistoryScreen({super.key});
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final txns = ref.watch(txnsP);
     return Scaffold(
       appBar: AppBar(title: const Text('History')),
-      body: ListView.builder(
-        itemCount: txns.length,
-        itemBuilder: (_, i) {
-          final t = txns[i];
-          final c = t['type'] == 'credit';
-          return ListTile(
-            leading: Icon(c ? Icons.arrow_downward : Icons.arrow_upward,
-                color: c ? AppConfig.secondary : AppConfig.primary),
-            title: Text(t['payee'] ?? ''),
-            subtitle: Text(Fmt.dateLong(DateTime.parse(t['createdAt']))),
-            trailing: Text('${c ? '+' : '-'}${Fmt.money(t['amount'])}',
-                style: const TextStyle(fontWeight: FontWeight.bold)),
-          );
-        },
-      ),
+      body: txns.isEmpty
+          ? const Center(child: Text('No transactions yet'))
+          : ListView.builder(
+              itemCount: txns.length,
+              itemBuilder: (_, i) {
+                final t = txns[i];
+                final c = t['type'] == 'credit';
+                return ListTile(
+                  leading: Icon(
+                    c ? Icons.arrow_downward : Icons.arrow_upward,
+                    color: c ? AppConfig.secondary : AppConfig.primary,
+                  ),
+                  title: Text(t['payee'] ?? ''),
+                  subtitle:
+                      Text(Fmt.dateLong(DateTime.parse(t['createdAt']))),
+                  trailing: Text(
+                    '${c ? '+' : '-'}${Fmt.money(t['amount'])}',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                );
+              },
+            ),
     );
   }
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 14. RECEIVE
+// 14. RECEIVE SCREEN
 // ═════════════════════════════════════════════════════════════════
 class ReceiveScreen extends StatelessWidget {
   const ReceiveScreen({super.key});
+
   @override
   Widget build(BuildContext context) {
     final user = Repo.instance.profile();
@@ -1160,7 +1455,10 @@ class ReceiveScreen extends StatelessWidget {
                 children: [
                   QrImageView(data: upi, version: QrVersions.auto, size: 200),
                   const SizedBox(height: 12),
-                  Text(user['name'] ?? '', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                  Text(user['name'] ?? '',
+                      style: const TextStyle(
+                          fontSize: 18, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 4),
                   Text(upi, style: const TextStyle(color: Colors.grey)),
                 ],
               ),
@@ -1179,7 +1477,7 @@ class ReceiveScreen extends StatelessWidget {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 15. REWARDS
+// 15. REWARDS SCREEN
 // ═════════════════════════════════════════════════════════════════
 class RewardsScreen extends StatefulWidget {
   const RewardsScreen({super.key});
@@ -1189,6 +1487,7 @@ class RewardsScreen extends StatefulWidget {
 
 class _RewardsScreenState extends State<RewardsScreen> {
   bool _scratched = false;
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -1201,32 +1500,52 @@ class _RewardsScreenState extends State<RewardsScreen> {
               width: double.infinity,
               padding: const EdgeInsets.all(24),
               decoration: BoxDecoration(
-                gradient: const LinearGradient(colors: [AppConfig.primary, AppConfig.secondary]),
+                gradient: const LinearGradient(
+                    colors: [AppConfig.primary, AppConfig.secondary]),
                 borderRadius: BorderRadius.circular(20),
               ),
               child: const Column(
                 children: [
-                  Text('Total Cashback', style: TextStyle(color: Colors.white70)),
+                  Text('Total Cashback',
+                      style: TextStyle(color: Colors.white70)),
                   SizedBox(height: 8),
-                  Text('₹245', style: TextStyle(fontSize: 32, fontWeight: FontWeight.bold, color: Colors.white)),
+                  Text('₹245',
+                      style: TextStyle(
+                          fontSize: 32,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white)),
                 ],
               ),
             ),
             const SizedBox(height: 20),
+            const Align(
+              alignment: Alignment.centerLeft,
+              child: Text('Scratch Card',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            ),
+            const SizedBox(height: 12),
             GestureDetector(
               onTap: () {
-                if (!_scratched) { Feedback.success(); setState(() => _scratched = true); }
+                if (!_scratched) {
+                  Feedback.success();
+                  setState(() => _scratched = true);
+                }
               },
               child: Container(
                 height: 120,
                 decoration: BoxDecoration(
-                  color: _scratched ? AppConfig.secondary.withOpacity(0.1) : Colors.grey.shade300,
+                  color: _scratched
+                      ? AppConfig.secondary.withOpacity(0.1)
+                      : Colors.grey.shade300,
                   borderRadius: BorderRadius.circular(16),
                 ),
                 child: Center(
                   child: _scratched
-                      ? const Text('🎉 You won ₹25!', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold))
-                      : const Text('Tap to scratch', style: TextStyle(color: Colors.grey)),
+                      ? const Text('🎉 You won ₹25!',
+                          style: TextStyle(
+                              fontSize: 18, fontWeight: FontWeight.bold))
+                      : const Text('Tap to scratch',
+                          style: TextStyle(color: Colors.grey)),
                 ),
               ),
             ),
@@ -1238,10 +1557,11 @@ class _RewardsScreenState extends State<RewardsScreen> {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 16. SETTINGS
+// 16. SETTINGS SCREEN
 // ═════════════════════════════════════════════════════════════════
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final mode = ref.watch(themeModeP);
@@ -1261,4 +1581,223 @@ class SettingsScreen extends ConsumerWidget {
             secondary: const Icon(Icons.dark_mode),
             title: const Text('Dark Mode'),
             value: mode == ThemeMode.dark,
-            onChanged: (
+            onChanged: (v) {
+              Repo.instance.setDarkMode(v);
+              ref.read(themeModeP.notifier).state =
+                  v ? ThemeMode.dark : ThemeMode.light;
+            },
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.volume_up),
+            title: const Text('Sound'),
+            value: Repo.instance.soundOn,
+            onChanged: (v) async {
+              await Repo.instance.setSoundOn(v);
+              (context as Element).markNeedsBuild();
+            },
+          ),
+          const Divider(),
+          ListTile(
+            leading: const Icon(Icons.lock_outline),
+            title: const Text('Reset PIN'),
+            onTap: () async {
+              await SecurityService.instance.clearPin();
+              if (!context.mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('PIN Reset')));
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.logout, color: AppConfig.danger),
+            title: const Text('Logout',
+                style: TextStyle(color: AppConfig.danger)),
+            onTap: () {
+              Repo.instance.setLoggedIn(false);
+              context.go('/phone');
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ═════════════════════════════════════════════════════════════════
+// 17. BILLS SCREEN
+// ═════════════════════════════════════════════════════════════════
+class BillsScreen extends StatelessWidget {
+  const BillsScreen({super.key});
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Bills & Recharge')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _billTile(Icons.phone_android, 'Mobile Recharge'),
+          _billTile(Icons.tv, 'DTH Recharge'),
+          _billTile(Icons.bolt, 'Electricity'),
+          _billTile(Icons.local_fire_department, 'Gas'),
+          _billTile(Icons.water_drop, 'Water'),
+          _billTile(Icons.directions_car, 'FASTag'),
+        ],
+      ),
+    );
+  }
+
+  Widget _billTile(IconData icon, String title) {
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      child: ListTile(
+        leading: Icon(icon, color: AppConfig.primary),
+        title: Text(title),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () {},
+      ),
+    );
+  }
+}
+
+// ═════════════════════════════════════════════════════════════════
+// 18. BANKS SCREEN
+// ═════════════════════════════════════════════════════════════════
+class BanksScreen extends StatelessWidget {
+  const BanksScreen({super.key});
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Bank Accounts')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.account_balance, color: AppConfig.primary),
+              title: const Text('HDFC Bank'),
+              subtitle: const Text('•••• 4521'),
+              trailing: const Chip(label: Text('Primary')),
+            ),
+          ),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.account_balance, color: AppConfig.primary),
+              title: const Text('ICICI Bank'),
+              subtitle: const Text('•••• 8832'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ═════════════════════════════════════════════════════════════════
+// 19. PAY CONTACT SCREEN
+// ═════════════════════════════════════════════════════════════════
+class PayContactScreen extends StatelessWidget {
+  const PayContactScreen({super.key});
+  @override
+  Widget build(BuildContext context) {
+    final contacts = Repo.instance.contacts();
+    return Scaffold(
+      appBar: AppBar(title: const Text('Pay Contact')),
+      body: ListView.builder(
+        itemCount: contacts.length,
+        itemBuilder: (_, i) {
+          final c = contacts[i];
+          final col = Color(c['color'] as int? ?? 0xFF6C63FF);
+          return ListTile(
+            leading: CircleAvatar(
+              backgroundColor: col.withOpacity(0.2),
+              child: Text(
+                (c['name'] ?? 'U').toString()[0],
+                style: TextStyle(color: col, fontWeight: FontWeight.bold),
+              ),
+            ),
+            title: Text(c['name'] ?? ''),
+            subtitle: Text(c['upi'] ?? ''),
+            onTap: () => context.push('/amount', extra: c),
+          );
+        },
+      ),
+    );
+  }
+}
+
+// ═════════════════════════════════════════════════════════════════
+// 20. PAY UPI SCREEN
+// ═════════════════════════════════════════════════════════════════
+class PayUpiScreen extends StatefulWidget {
+  const PayUpiScreen({super.key});
+  @override
+  State<PayUpiScreen> createState() => _PayUpiScreenState();
+}
+
+class _PayUpiScreenState extends State<PayUpiScreen> {
+  final _c = TextEditingController();
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Pay UPI ID')),
+      body: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          children: [
+            TextField(
+              controller: _c,
+              decoration: const InputDecoration(
+                  hintText: 'Enter UPI ID (e.g. name@bank)'),
+            ),
+            const SizedBox(height: 24),
+            AppButton(
+              label: 'Verify & Pay',
+              onTap: () {
+                if (_c.text.contains('@')) {
+                  context.push('/amount', extra: {
+                    'name': _c.text.split('@').first,
+                    'upi': _c.text,
+                    'color': 0xFF00B8A9,
+                  });
+                } else {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Invalid UPI ID')));
+                }
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+ // ═════════════════════════════════════════════════════════════════
+// 21. NOTIFICATIONS SCREEN
+// ═════════════════════════════════════════════════════════════════
+class NotificationsScreen extends StatelessWidget {
+  const NotificationsScreen({super.key});
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Notifications')),
+      body: const Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.notifications_none, size: 64, color: Colors.grey),
+            SizedBox(height: 16),
+            Text('No new notifications',
+                style: TextStyle(fontSize: 16, color: Colors.grey)),
+          ],
+        ),
+      ),
+    );
+  }
+}
