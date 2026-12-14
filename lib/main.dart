@@ -20,7 +20,7 @@ class AppConfig {
   static const tagline = 'Pay. Pulse. Repeat.';
   static const mockOtp = '123456';
   static const seedBalance = 10000.0;
-  static const primary = Color(0xFF0B6BFF);
+  static const primary = Color(0xFF5F259F);
   static const secondary = Color(0xFF00D09C);
   static const danger = Color(0xFFE53935);
   static const warning = Color(0xFFFFA726);
@@ -73,8 +73,7 @@ class AppTheme {
         filled: true,
         fillColor: isLight ? const Color(0xFFF1F5F9) : const Color(0xFF1E293B),
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-        border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
       ),
     );
   }
@@ -222,12 +221,12 @@ class Seed {
       });
     }
     await Hive.box('offers').put('o1', {
-      'id': 'o1', 'title': 'Flat ₹50 Cashback', 'desc': 'On recharge ₹199+',
-      'color': 0xFF6C63FF, 'emoji': '💸',
+      'id': 'o1', 'title': 'Refer & Earn', 'desc': 'Get ₹200',
+      'color': 0xFFFF6B35, 'emoji': '🎁',
     });
     await Hive.box('offers').put('o2', {
-      'id': 'o2', 'title': '10% Cashback', 'desc': 'Pay electricity bill',
-      'color': 0xFF00B8A9, 'emoji': '⚡',
+      'id': 'o2', 'title': 'Car Insurance', 'desc': '20% Off',
+      'color': 0xFF00B8A9, 'emoji': '🛡️',
     });
   }
 }
@@ -272,8 +271,7 @@ void main() async {
   Hive.init(dir.path);
   await Future.wait([
     Hive.openBox('users'), Hive.openBox('wallet'), Hive.openBox('txns'),
-    Hive.openBox('contacts'), Hive.openBox('offers'), Hive.openBox('rewards'),
-    Hive.openBox('settings'),
+    Hive.openBox('contacts'), Hive.openBox('offers'), Hive.openBox('settings'),
   ]);
   await Seed.ensure();
   runApp(const ProviderScope(child: NoxPayApp()));
@@ -354,6 +352,7 @@ class AppLogo extends StatelessWidget {
     );
   }
 }
+
 class DemoBadge extends StatelessWidget {
   const DemoBadge({super.key});
   @override
@@ -621,7 +620,7 @@ class _OtpScreenState extends State<OtpScreen> {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 5. HOME SHELL (Bottom Navigation)
+// 5. HOME SHELL (PhonePe-style Bottom Navigation)
 // ═════════════════════════════════════════════════════════════════
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key});
@@ -646,13 +645,14 @@ class _HomeShellState extends State<HomeShell> {
       bottomNavigationBar: BottomAppBar(
         shape: const CircularNotchedRectangle(),
         notchMargin: 8,
-        height: 70,
+        height: 72,
         padding: EdgeInsets.zero,
+        color: Theme.of(context).cardColor,
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceAround,
           children: [
             _nav(0, Icons.home_rounded, 'Home'),
-            _nav(1, Icons.history_rounded, 'History'),
+            _nav(1, Icons.access_time_rounded, 'History'),
             const SizedBox(width: 48),
             _nav(3, Icons.card_giftcard_rounded, 'Rewards'),
             _nav(4, Icons.settings_rounded, 'Settings'),
@@ -661,7 +661,8 @@ class _HomeShellState extends State<HomeShell> {
       ),
       floatingActionButton: FloatingActionButton(
         onPressed: () => context.push('/scan'),
-        backgroundColor: AppConfig.primary,
+        backgroundColor: const Color(0xFF5F259F),
+        shape: const CircleBorder(),
         child: const Icon(Icons.qr_code_scanner_rounded, color: Colors.white),
       ),
       floatingActionButtonLocation: FloatingActionButtonLocation.centerDocked,
@@ -678,12 +679,14 @@ class _HomeShellState extends State<HomeShell> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, color: sel ? AppConfig.primary : Colors.grey, size: 26),
-          const SizedBox(height: 4),
+          Icon(icon, color: sel ? const Color(0xFF5F259F) : Colors.grey, size: 24),
+          const SizedBox(height: 2),
           Text(label,
               style: TextStyle(
-                  fontSize: 10,
-                  color: sel ? AppConfig.primary : Colors.grey)),
+                fontSize: 11,
+                fontWeight: sel ? FontWeight.w600 : FontWeight.w400,
+                color: sel ? const Color(0xFF5F259F) : Colors.grey,
+              )),
         ],
       ),
     );
@@ -691,7 +694,7 @@ class _HomeShellState extends State<HomeShell> {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 6. HOME SCREEN
+// 6. HOME SCREEN (PhonePe-style with Money Transfers + Recharge Grid)
 // ═════════════════════════════════════════════════════════════════
 class HomeScreen extends ConsumerWidget {
   const HomeScreen({super.key});
@@ -701,189 +704,235 @@ class HomeScreen extends ConsumerWidget {
     final bal = ref.watch(balanceP);
     final txns = ref.watch(txnsP);
     final user = Repo.instance.profile();
-    final contacts = Repo.instance.contacts();
-    final offers = Repo.instance.offers();
 
     return Scaffold(
+      backgroundColor: const Color(0xFFF7F7FA),
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.all(20),
+          padding: EdgeInsets.zero,
           children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('Hello,', style: TextStyle(color: Colors.grey)),
-                    Text(user['name'] ?? 'User',
-                        style: const TextStyle(
-                            fontSize: 18, fontWeight: FontWeight.bold)),
-                  ],
-                ),
-                const DemoBadge(),
-              ],
-            ),
-            const SizedBox(height: 20),
+            // Top Profile Bar
             Container(
-              padding: const EdgeInsets.all(24),
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+              color: Colors.white,
+              child: Row(
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF5F259F).withOpacity(0.1),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: const Icon(Icons.person, color: Color(0xFF5F259F)),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(user['name'] ?? 'User',
+                            style: const TextStyle(
+                                fontSize: 16, fontWeight: FontWeight.bold)),
+                        Text(user['upi'] ?? '',
+                            style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                      ],
+                    ),
+                  ),
+                  const DemoBadge(),
+                ],
+              ),
+            ),
+
+            // Wallet Balance Card (Purple gradient)
+            Container(
+              margin: const EdgeInsets.all(16),
+              padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
                 gradient: const LinearGradient(
-                    colors: [AppConfig.primary, Color(0xFF0043A5)]),
+                  colors: [Color(0xFF5F259F), Color(0xFF8B3DFF)],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                ),
                 borderRadius: BorderRadius.circular(20),
+                boxShadow: [
+                  BoxShadow(
+                    color: const Color(0xFF5F259F).withOpacity(0.3),
+                    blurRadius: 20,
+                    offset: const Offset(0, 8),
+                  ),
+                ],
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('Wallet Balance',
-                      style: TextStyle(color: Colors.white70)),
+                  const Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('Wallet Balance',
+                          style: TextStyle(color: Colors.white70, fontSize: 14)),
+                      Icon(Icons.account_balance_wallet, color: Colors.white70, size: 20),
+                    ],
+                  ),
                   const SizedBox(height: 8),
                   Text(Fmt.money(bal),
                       style: const TextStyle(
-                          fontSize: 32,
-                          fontWeight: FontWeight.w800,
-                          color: Colors.white)),
+                          fontSize: 32, fontWeight: FontWeight.w800, color: Colors.white)),
+                  const SizedBox(height: 4),
+                  const Text('Tap to view details',
+                      style: TextStyle(color: Colors.white70, fontSize: 11)),
                 ],
               ),
             ),
-            const SizedBox(height: 20),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceAround,
-              children: [
-                _action(Icons.qr_code_scanner, 'Scan',
-                    () => context.push('/scan')),
-                _action(Icons.person_add, 'Contact',
-                    () => context.push('/pay-contact')),
-                _action(Icons.alternate_email, 'UPI',
-                    () => context.push('/pay-upi')),
-                _action(Icons.account_balance_wallet, 'Balance',
-                    () => context.push('/check-balance')),
-              ],
+
+            // Money Transfers Section
+            Container(
+              margin: const EdgeInsets.symmetric(horizontal: 16),
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Money Transfers',
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 16),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceAround,
+                    children: [
+                      _transferIcon(Icons.phone_android, 'To Mobile\nNumber',
+                          () => context.push('/pay-contact')),
+                      _transferIcon(Icons.account_balance, 'To Bank &\nSelf A/c',
+                          () => context.push('/banks')),
+                      _transferIcon(Icons.arrow_downward, 'Receive\nMoney',
+                          () => context.push('/receive')),
+                      _transferIcon(Icons.currency_rupee, 'Check\nBalance',
+                          () => context.push('/check-balance')),
+                    ],
+                  ),
+                ],
+              ),
             ),
-            const SizedBox(height: 20),
-            if (offers.isNotEmpty)
-              SizedBox(
-                height: 90,
-                child: ListView.builder(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: offers.length,
-                  itemBuilder: (_, i) {
-                    final o = offers[i];
-                    final c = Color(o['color'] as int? ?? 0xFF6C63FF);
-                    return Container(
-                      width: 220,
-                      margin: const EdgeInsets.only(right: 12),
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: c.withOpacity(0.1),
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: c.withOpacity(0.3)),
+
+            const SizedBox(height: 12),
+
+            // Recharge & Bills
+            Container(
+              margin: const EdgeInsets.symmetric(horizontal: 16),
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Recharge & Bills',
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 16),
+                  GridView.count(
+                    crossAxisCount: 4,
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    crossAxisSpacing: 8,
+                    mainAxisSpacing: 16,
+                    childAspectRatio: 0.85,
+                    children: [
+                      _billIcon(Icons.phone_android, 'Mobile\nRecharge', Colors.blue),
+                      _billIcon(Icons.credit_card, 'Credit Card\nBill', Colors.green),
+                      _billIcon(Icons.bolt, 'Electricity\nBill', Colors.orange),
+                      _billIcon(Icons.account_balance_wallet, 'Loan\nRepayment', Colors.red),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+
+            const SizedBox(height: 12),
+
+            // Offers / Refer & Earn
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Row(
+                children: [
+                  Expanded(
+                      child: _offerCard('Refer & Earn', 'Get ₹200',
+                          Icons.card_giftcard, Colors.orange)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                      child: _offerCard('Car Insurance', '20% Off',
+                          Icons.shield, Colors.green)),
+                ],
+              ),
+            ),
+
+            const SizedBox(height: 12),
+
+            // Recent Transactions
+            Container(
+              margin: const EdgeInsets.symmetric(horizontal: 16),
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Recent Transactions',
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 12),
+                  ...txns.take(5).map((t) {
+                    final isCredit = t['type'] == 'credit';
+                    return ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: (isCredit ? Colors.green : const Color(0xFF5F259F))
+                              .withOpacity(0.1),
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(
+                          isCredit ? Icons.arrow_downward : Icons.arrow_upward,
+                          color: isCredit ? Colors.green : const Color(0xFF5F259F),
+                          size: 20,
+                        ),
                       ),
-                      child: Row(
+                      title: Text(t['payee'] ?? '',
+                          style: const TextStyle(
+                              fontSize: 14, fontWeight: FontWeight.w600)),
+                      subtitle: Text(
+                          Fmt.relativeDate(DateTime.parse(t['createdAt'])),
+                          style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                      trailing: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
-                          Text(o['emoji'] ?? '🎁',
-                              style: const TextStyle(fontSize: 28)),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(o['title'] ?? '',
-                                    style: TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        color: c)),
-                                Text(o['desc'] ?? '',
-                                    style: const TextStyle(
-                                        fontSize: 11, color: Colors.grey)),
-                              ],
-                            ),
-                          ),
+                          Text('${isCredit ? '+' : '-'}${Fmt.money(t['amount'])}',
+                              style: const TextStyle(
+                                  fontSize: 14, fontWeight: FontWeight.bold)),
+                          const Text('Debited from HDFC',
+                              style: TextStyle(fontSize: 10, color: Colors.grey)),
                         ],
                       ),
                     );
-                  },
-                ),
+                  }),
+                ],
               ),
-            const SizedBox(height: 20),
-            if (contacts.isNotEmpty) ...[
-              const Text('Send Again',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-              const SizedBox(height: 8),
-              SizedBox(
-                height: 80,
-                child: ListView.builder(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: contacts.length,
-                  itemBuilder: (_, i) {
-                    final c = contacts[i];
-                    final col = Color(c['color'] as int? ?? 0xFF6C63FF);
-                    return GestureDetector(
-                      onTap: () => context.push('/amount', extra: c),
-                      child: Container(
-                        width: 70,
-                        margin: const EdgeInsets.only(right: 10),
-                        child: Column(
-                          children: [
-                            CircleAvatar(
-                              radius: 24,
-                              backgroundColor: col.withOpacity(0.2),
-                              child: Text(
-                                (c['name'] ?? 'U').toString()[0],
-                                style: TextStyle(
-                                    fontWeight: FontWeight.bold, color: col),
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              (c['name'] ?? '').toString().split(' ')[0],
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 11),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ),
-            ],
-            const SizedBox(height: 20),
-            const Text('Recent Transactions',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 8),
-            ...txns.take(5).map((t) {
-              final isCredit = t['type'] == 'credit';
-              return ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: CircleAvatar(
-                  backgroundColor:
-                      (isCredit ? AppConfig.secondary : AppConfig.primary)
-                          .withOpacity(0.1),
-                  child: Icon(
-                    isCredit ? Icons.arrow_downward : Icons.arrow_upward,
-                    color: isCredit ? AppConfig.secondary : AppConfig.primary,
-                  ),
-                ),
-                title: Text(t['payee'] ?? ''),
-                subtitle: Text(Fmt.relativeDate(DateTime.parse(t['createdAt']))),
-                trailing: Text(
-                  '${isCredit ? '+' : '-'}${Fmt.money(t['amount'])}',
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    color: isCredit ? AppConfig.secondary : null,
-                  ),
-                ),
-              );
-            }),
+            ),
+
+            const SizedBox(height: 100),
           ],
         ),
       ),
     );
   }
 
-  Widget _action(IconData icon, String label, VoidCallback onTap) {
+  Widget _transferIcon(IconData icon, String label, VoidCallback onTap) {
     return GestureDetector(
       onTap: () {
         Feedback.tap();
@@ -892,15 +941,69 @@ class HomeScreen extends ConsumerWidget {
       child: Column(
         children: [
           Container(
-            padding: const EdgeInsets.all(14),
+            width: 60,
+            height: 60,
             decoration: BoxDecoration(
-              color: AppConfig.primary.withOpacity(0.1),
+              color: const Color(0xFF5F259F).withOpacity(0.1),
               shape: BoxShape.circle,
             ),
-            child: Icon(icon, color: AppConfig.primary, size: 26),
+            child: Icon(icon, color: const Color(0xFF5F259F), size: 28),
+          ),
+          const SizedBox(height: 8),
+          Text(label,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                  fontSize: 11, fontWeight: FontWeight.w500, height: 1.2)),
+        ],
+      ),
+    );
+  }
+
+  Widget _billIcon(IconData icon, String label, Color color) {
+    return GestureDetector(
+      onTap: () => context.push('/bills'),
+      child: Column(
+        children: [
+          Container(
+            width: 48,
+            height: 48,
+            decoration: BoxDecoration(
+              color: color.withOpacity(0.1),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(icon, color: color, size: 24),
           ),
           const SizedBox(height: 6),
-          Text(label, style: const TextStyle(fontSize: 12)),
+          Text(label,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 10, height: 1.2)),
+        ],
+      ),
+    );
+  }
+
+  Widget _offerCard(String title, String subtitle, IconData icon, Color color) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.08),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withOpacity(0.2)),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, color: color, size: 28),
+          const SizedBox(width: 10),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title,
+                  style: TextStyle(
+                      fontSize: 12, fontWeight: FontWeight.bold, color: color)),
+              Text(subtitle,
+                  style: const TextStyle(fontSize: 11, color: Colors.grey)),
+            ],
+          ),
         ],
       ),
     );
@@ -1007,7 +1110,7 @@ class _RealScanScreenState extends State<RealScanScreen> {
                         height: 260,
                         decoration: BoxDecoration(
                           border: Border.all(
-                              color: AppConfig.secondary, width: 3),
+                              color: const Color(0xFF5F259F), width: 3),
                           borderRadius: BorderRadius.circular(24),
                         ),
                       ),
@@ -1019,8 +1122,7 @@ class _RealScanScreenState extends State<RealScanScreen> {
                       child: Column(
                         children: [
                           const Text('Align QR code within the frame',
-                              style:
-                                  TextStyle(color: Colors.white, fontSize: 14)),
+                              style: TextStyle(color: Colors.white, fontSize: 14)),
                           const SizedBox(height: 20),
                           TextButton.icon(
                             onPressed: () {
@@ -1030,8 +1132,7 @@ class _RealScanScreenState extends State<RealScanScreen> {
                                 'color': 0xFF6C63FF,
                               });
                             },
-                            icon: const Icon(Icons.camera_alt,
-                                color: Colors.white),
+                            icon: const Icon(Icons.camera_alt, color: Colors.white),
                             label: const Text('Simulate Scan',
                                 style: TextStyle(color: Colors.white)),
                           ),
@@ -1056,7 +1157,7 @@ class PayeeConfirmScreen extends StatelessWidget {
     if (payee == null) {
       return const Scaffold(body: Center(child: Text('Invalid')));
     }
-    final color = Color(payee!['color'] as int? ?? 0xFF6C63FF);
+    final color = Color(payee!['color'] as int? ?? 0xFF5F259F);
     return Scaffold(
       appBar: AppBar(title: const Text('Confirm Payee')),
       body: Padding(
@@ -1075,8 +1176,7 @@ class PayeeConfirmScreen extends StatelessWidget {
             ),
             const SizedBox(height: 24),
             Text(payee!['name'] ?? '',
-                style:
-                    const TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
+                style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
             const SizedBox(height: 8),
             Text(payee!['upi'] ?? '',
                 style: const TextStyle(fontSize: 16, color: Colors.grey)),
@@ -1422,7 +1522,7 @@ class _ProcessingScreenState extends State<ProcessingScreen> {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 12. PREMIUM RESULT SCREEN (PhonePe-Style Receipt)
+// 12. PHONEPE-STYLE PREMIUM RECEIPT SCREEN
 // ═════════════════════════════════════════════════════════════════
 class PremiumResultScreen extends StatefulWidget {
   final Map<String, dynamic> flow;
@@ -1454,7 +1554,6 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
   Widget build(BuildContext context) {
     final t = widget.flow['txn'] as Map<String, dynamic>? ?? {};
     final ok = widget.flow['success'] as bool? ?? true;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     final txnId = (t['id'] ?? '').toString();
     final utr = 'UTR${DateTime.now().millisecondsSinceEpoch % 1000000000}';
     final payeeName = (t['payee'] ?? 'Unknown').toString();
@@ -1462,15 +1561,15 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
     final amount = t['amount'] ?? 0;
 
     return Scaffold(
-      backgroundColor: isDark ? const Color(0xFF1A1A1A) : Colors.white,
+      backgroundColor: const Color(0xFFF7F7FA),
       body: SafeArea(
         child: Column(
           children: [
             // Green Header
             Container(
               width: double.infinity,
-              padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 16),
-              color: ok ? const Color(0xFF00875A) : AppConfig.danger,
+              padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+              color: ok ? const Color(0xFF1A7F37) : AppConfig.danger,
               child: Row(
                 children: [
                   GestureDetector(
@@ -1478,107 +1577,152 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
                     child: const Icon(Icons.arrow_back, color: Colors.white),
                   ),
                   const SizedBox(width: 12),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        ok ? 'Transaction Successful' : 'Transaction Failed',
-                        style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600),
-                      ),
-                      Text(
-                        Fmt.dateLong(DateTime.now()),
-                        style: const TextStyle(
-                            color: Colors.white70, fontSize: 12),
-                      ),
-                    ],
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          ok ? 'Transaction Successful' : 'Transaction Failed',
+                          style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600),
+                        ),
+                        Text(Fmt.dateLong(DateTime.now()),
+                            style: const TextStyle(
+                                color: Colors.white70, fontSize: 11)),
+                      ],
+                    ),
                   ),
                 ],
               ),
             ),
+
             Expanded(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.all(20),
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const SizedBox(height: 10),
-                    const Text('Paid to',
-                        style: TextStyle(fontSize: 14, color: Colors.grey)),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        CircleAvatar(
-                          radius: 26,
-                          backgroundColor: AppConfig.primary.withOpacity(0.15),
-                          child: Text(
-                            payeeName.isNotEmpty ? payeeName[0] : 'U',
-                            style: const TextStyle(
-                                fontSize: 22,
-                                color: AppConfig.primary,
-                                fontWeight: FontWeight.bold),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                    // Paid to card
+                    Container(
+                      margin: const EdgeInsets.all(12),
+                      padding: const EdgeInsets.all(20),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('Paid to',
+                              style: TextStyle(fontSize: 13, color: Colors.grey)),
+                          const SizedBox(height: 12),
+                          Row(
                             children: [
-                              Text(payeeName,
+                              Container(
+                                width: 50,
+                                height: 50,
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF5F259F).withOpacity(0.15),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Center(
+                                  child: Text(
+                                    payeeName.isNotEmpty ? payeeName[0] : 'U',
+                                    style: const TextStyle(
+                                        fontSize: 22,
+                                        color: Color(0xFF5F259F),
+                                        fontWeight: FontWeight.bold),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(payeeName,
+                                        style: const TextStyle(
+                                            fontSize: 16, fontWeight: FontWeight.bold)),
+                                    Text(payeeUpi,
+                                        style: const TextStyle(
+                                            fontSize: 12, color: Colors.grey)),
+                                  ],
+                                ),
+                              ),
+                              Text(Fmt.money(amount),
                                   style: const TextStyle(
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.bold)),
-                              Text(payeeUpi,
-                                  style: const TextStyle(
-                                      fontSize: 12, color: Colors.grey)),
+                                      fontSize: 18, fontWeight: FontWeight.bold)),
                             ],
                           ),
-                        ),
-                        Text(Fmt.money(amount),
-                            style: const TextStyle(
-                                fontSize: 18, fontWeight: FontWeight.bold)),
-                      ],
+                        ],
+                      ),
                     ),
-                    const SizedBox(height: 20),
-                    const Divider(),
-                    const SizedBox(height: 16),
-                    const Text('Transfer Details',
-                        style: TextStyle(
-                            fontSize: 14, fontWeight: FontWeight.w600)),
-                    const SizedBox(height: 12),
-                    _detailRow('Transaction ID',
-                        txnId.length > 20 ? txnId.substring(0, 20) : txnId),
-                    _detailRow('UTR', utr),
-                    _detailRow('Debited from', 'HDFC Bank •••• 4521'),
-                    const SizedBox(height: 20),
-                    const Divider(),
-                    const SizedBox(height: 20),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceAround,
-                      children: [
-                        _actionIcon(Icons.north_east, 'Send Again', () {
-                          context.go('/app');
-                        }),
-                        _actionIcon(Icons.history, 'View History', () {
-                          context.go('/app');
-                        }),
-                        _actionIcon(Icons.call_split, 'Split Expense', () {}),
-                        _actionIcon(Icons.share, 'Share Receipt', () {
-                          Share.share(
-                              'Payment of ${Fmt.money(amount)} to $payeeName successful! UTR: $utr');
-                        }),
-                      ],
-                    ),
-                    const SizedBox(height: 24),
+
+                    // Transfer Details
                     Container(
+                      margin: const EdgeInsets.symmetric(horizontal: 12),
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Column(
+                        children: [
+                          const Row(
+                            children: [
+                              Icon(Icons.receipt_long, size: 20, color: Colors.black54),
+                              SizedBox(width: 8),
+                              Expanded(
+                                child: Text('Transfer Details',
+                                    style: TextStyle(
+                                        fontSize: 14, fontWeight: FontWeight.w600)),
+                              ),
+                              Icon(Icons.expand_less, color: Colors.grey),
+                            ],
+                          ),
+                          const Divider(height: 24),
+                          _detailRow('Transaction ID',
+                              txnId.length > 20 ? txnId.substring(0, 20) : txnId,
+                              copyable: true),
+                          const SizedBox(height: 8),
+                          _detailRow('UTR', utr, copyable: true),
+                          const SizedBox(height: 8),
+                          _detailRow('Debited from', 'HDFC Bank •••• 4521'),
+                        ],
+                      ),
+                    ),
+
+                    // Actions row
+                    Container(
+                      margin: const EdgeInsets.all(12),
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceAround,
+                        children: [
+                          _receiptAction(Icons.north_east, 'Send Again',
+                              () => context.go('/app')),
+                          _receiptAction(Icons.access_time, 'View History',
+                              () => context.go('/app')),
+                          _receiptAction(Icons.call_split, 'Split Expense', () {}),
+                          _receiptAction(Icons.share, 'Share Receipt', () {
+                            Share.share(
+                                'Payment of ${Fmt.money(amount)} to $payeeName successful! UTR: $utr');
+                          }),
+                        ],
+                      ),
+                    ),
+
+                    // Support
+                    Container(
+                      margin: const EdgeInsets.symmetric(horizontal: 12),
                       padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
-                        color: isDark
-                            ? Colors.white.withOpacity(0.05)
-                            : const Color(0xFFF8F9FB),
-                        borderRadius: BorderRadius.circular(12),
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(16),
                       ),
                       child: const Row(
                         children: [
@@ -1586,23 +1730,37 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
                           SizedBox(width: 12),
                           Expanded(
                               child: Text('Contact Support',
-                                  style: TextStyle(fontWeight: FontWeight.w500))),
-                          Icon(Icons.chevron_right, size: 20),
+                                  style: TextStyle(
+                                      fontSize: 14, fontWeight: FontWeight.w500))),
+                          Icon(Icons.chevron_right, size: 20, color: Colors.grey),
                         ],
                       ),
                     ),
-                    const SizedBox(height: 30),
-                    const Center(
+
+                    // Powered by
+                    const Padding(
+                      padding: EdgeInsets.all(20),
                       child: Column(
                         children: [
                           Text('Powered by',
-                              style: TextStyle(
-                                  fontSize: 11, color: Colors.grey)),
+                              style: TextStyle(fontSize: 10, color: Colors.grey)),
                           SizedBox(height: 4),
-                          Text('UPI • Nox Pay',
-                              style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  color: AppConfig.primary)),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text('UPI',
+                                  style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: Color(0xFF5F259F),
+                                      fontSize: 14)),
+                              SizedBox(width: 6),
+                              Text('Nox Pay',
+                                  style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: Color(0xFF1A7F37),
+                                      fontSize: 14)),
+                            ],
+                          ),
                         ],
                       ),
                     ),
@@ -1611,19 +1769,22 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
                 ),
               ),
             ),
-            Padding(
+
+            // DONE button
+            Container(
+              width: double.infinity,
               padding: const EdgeInsets.all(16),
-              child: SizedBox(
-                width: double.infinity,
-                child: FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: AppConfig.primary,
-                    minimumSize: const Size.fromHeight(50),
-                  ),
-                  onPressed: () => context.go('/app'),
-                  child: const Text('DONE',
-                      style: TextStyle(fontWeight: FontWeight.bold)),
+              color: Colors.white,
+              child: FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFF5F259F),
+                  minimumSize: const Size.fromHeight(50),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
                 ),
+                onPressed: () => context.go('/app'),
+                child: const Text('DONE',
+                    style: TextStyle(fontWeight: FontWeight.bold)),
               ),
             ),
           ],
@@ -1632,26 +1793,25 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
     );
   }
 
-  Widget _detailRow(String label, String val) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-              width: 130,
-              child: Text(label,
-                  style: const TextStyle(fontSize: 13, color: Colors.grey))),
-          Expanded(
-              child: Text(val,
-                  style: const TextStyle(
-                      fontSize: 13, fontWeight: FontWeight.w500))),
-        ],
-      ),
+  Widget _detailRow(String label, String val, {bool copyable = false}) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: 100,
+          child: Text(label,
+              style: const TextStyle(fontSize: 12, color: Colors.grey)),
+        ),
+        Expanded(
+          child: Text(val,
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
+        ),
+        if (copyable) const Icon(Icons.copy, size: 14, color: Colors.grey),
+      ],
     );
   }
 
-  Widget _actionIcon(IconData icon, String label, VoidCallback onTap) {
+  Widget _receiptAction(IconData icon, String label, VoidCallback onTap) {
     return GestureDetector(
       onTap: onTap,
       child: Column(
@@ -1660,13 +1820,13 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
             width: 48,
             height: 48,
             decoration: BoxDecoration(
-              color: AppConfig.primary.withOpacity(0.1),
+              color: const Color(0xFF5F259F).withOpacity(0.1),
               shape: BoxShape.circle,
             ),
-            child: Icon(icon, color: AppConfig.primary, size: 22),
+            child: Icon(icon, color: const Color(0xFF5F259F), size: 22),
           ),
           const SizedBox(height: 6),
-          Text(label, style: const TextStyle(fontSize: 11)),
+          Text(label, style: const TextStyle(fontSize: 10)),
         ],
       ),
     );
@@ -1674,7 +1834,7 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 13. CHECK BALANCE SCREEN
+// 13. CHECK BALANCE SCREEN (PhonePe Dark Theme)
 // ═════════════════════════════════════════════════════════════════
 class CheckBalanceScreen extends StatefulWidget {
   const CheckBalanceScreen({super.key});
@@ -1704,90 +1864,143 @@ class _CheckBalanceScreenState extends State<CheckBalanceScreen>
   @override
   Widget build(BuildContext context) {
     final bal = Repo.instance.balance();
-    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Scaffold(
-      backgroundColor: isDark ? const Color(0xFF1A1A1A) : Colors.white,
-      appBar: AppBar(
-        backgroundColor: isDark ? const Color(0xFF1A1A1A) : Colors.white,
-        title: const Text('Check Balance'),
-        elevation: 0,
-      ),
-      body: Padding(
-        padding: const EdgeInsets.all(24),
+      backgroundColor: const Color(0xFF0F0F1A),
+      body: SafeArea(
         child: Column(
           children: [
-            const SizedBox(height: 40),
-            ScaleTransition(
-              scale: CurvedAnimation(parent: _ctrl, curve: Curves.elasticOut),
-              child: Container(
-                width: 80,
-                height: 80,
-                decoration: BoxDecoration(
-                  color: const Color(0xFF00875A).withOpacity(0.15),
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(Icons.check,
-                    color: Color(0xFF00875A), size: 50),
-              ),
-            ),
-            const SizedBox(height: 20),
-            const Text('Bank balance fetched successfully',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-            const SizedBox(height: 30),
-            Container(
-              padding: const EdgeInsets.all(20),
-              decoration: BoxDecoration(
-                color: isDark
-                    ? Colors.white.withOpacity(0.05)
-                    : const Color(0xFFF8F9FB),
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Column(
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Container(
-                        width: 32,
-                        height: 32,
-                        decoration: BoxDecoration(
-                          color: AppConfig.primary.withOpacity(0.15),
-                          borderRadius: BorderRadius.circular(8),
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  children: [
+                    const SizedBox(height: 40),
+                    ScaleTransition(
+                      scale: CurvedAnimation(parent: _ctrl, curve: Curves.elasticOut),
+                      child: Container(
+                        width: 90,
+                        height: 90,
+                        decoration: const BoxDecoration(
+                          color: Color(0xFF1EA958),
+                          shape: BoxShape.circle,
                         ),
-                        child: const Icon(Icons.account_balance,
-                            size: 18, color: AppConfig.primary),
+                        child: const Icon(Icons.check, color: Colors.white, size: 50),
                       ),
-                      const SizedBox(width: 10),
-                      const Text('HDFC Bank - 4521',
-                          style: TextStyle(fontWeight: FontWeight.w500)),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  const Text('Available Balance',
-                      style: TextStyle(fontSize: 12, color: Colors.grey)),
-                  const SizedBox(height: 8),
-                  Text(_revealed ? Fmt.money(bal) : '₹ ••••••••',
-                      style: const TextStyle(
-                          fontSize: 32, fontWeight: FontWeight.w800)),
-                  const SizedBox(height: 16),
-                  if (!_revealed)
-                    TextButton(
-                      onPressed: () {
-                        Feedback.tap();
-                        setState(() => _revealed = true);
-                      },
-                      child: const Text('Tap to Reveal Balance'),
                     ),
-                ],
+                    const SizedBox(height: 24),
+                    const Text('Bank balance fetched successfully',
+                        style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white)),
+                    const SizedBox(height: 40),
+
+                    Container(
+                      padding: const EdgeInsets.all(20),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF1C1C2E),
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Column(
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Container(
+                                width: 32,
+                                height: 32,
+                                decoration: BoxDecoration(
+                                  color: Colors.white,
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: const Icon(Icons.account_balance,
+                                    size: 18, color: Color(0xFF5F259F)),
+                              ),
+                              const SizedBox(width: 10),
+                              const Text('HDFC Bank - 4521',
+                                  style: TextStyle(
+                                      fontWeight: FontWeight.w500,
+                                      color: Colors.white)),
+                            ],
+                          ),
+                          const SizedBox(height: 16),
+                          const Text('Available Balance',
+                              style: TextStyle(
+                                  fontSize: 12, color: Colors.white60)),
+                          const SizedBox(height: 8),
+                          Text(_revealed ? Fmt.money(bal) : '₹ ••••••••',
+                              style: const TextStyle(
+                                  fontSize: 32,
+                                  fontWeight: FontWeight.w800,
+                                  color: Colors.white)),
+                          const SizedBox(height: 12),
+                          if (!_revealed)
+                            TextButton(
+                              onPressed: () {
+                                Feedback.tap();
+                                setState(() => _revealed = true);
+                              },
+                              child: const Text('Tap to Reveal Balance',
+                                  style: TextStyle(color: Color(0xFF8B3DFF))),
+                            ),
+                        ],
+                      ),
+                    ),
+
+                    const SizedBox(height: 40),
+
+                    const Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text('Sponsored Links',
+                          style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.white)),
+                    ),
+                    const SizedBox(height: 16),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceAround,
+                      children: [
+                        _sponsored('Kotak811', Icons.business, Colors.red),
+                        _sponsored('RummyCircle', Icons.casino, Colors.orange),
+                        _sponsored('Shopsy', Icons.shopping_bag, Colors.purple),
+                        _sponsored('A23 Rummy', Icons.style, Colors.brown),
+                      ],
+                    ),
+
+                    const SizedBox(height: 24),
+                    Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF1C1C2E),
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: const Row(
+                        children: [
+                          Icon(Icons.trending_up, color: Colors.green),
+                          SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                                'Grow your money with Best SIP Funds. Start with just Rs. 100.',
+                                style: TextStyle(
+                                    color: Colors.white70, fontSize: 12)),
+                          ),
+                          Icon(Icons.chevron_right, color: Colors.white54),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
-            const Spacer(),
-            SizedBox(
+            Container(
               width: double.infinity,
+              padding: const EdgeInsets.all(16),
+              color: const Color(0xFF1C1C2E),
               child: FilledButton(
                 style: FilledButton.styleFrom(
-                  backgroundColor: AppConfig.primary,
+                  backgroundColor: const Color(0xFF5F259F),
                   minimumSize: const Size.fromHeight(50),
                 ),
                 onPressed: () => context.pop(),
@@ -1800,10 +2013,27 @@ class _CheckBalanceScreenState extends State<CheckBalanceScreen>
       ),
     );
   }
-}
 
-// ═════════════════════════════════════════════════════════════════
-// 14. HISTORY SCREEN
+  Widget _sponsored(String name, IconData icon, Color color) {
+    return Column(
+      children: [
+        Container(
+          width: 48,
+          height: 48,
+          decoration: BoxDecoration(
+            color: color.withOpacity(0.2),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Icon(icon, color: color, size: 24),
+        ),
+        const SizedBox(height: 6),
+        Text(name, style: const TextStyle(fontSize: 10, color: Colors.white70)),
+      ],
+    );
+  }
+
+  // ═════════════════════════════════════════════════════════════════
+// 14. HISTORY SCREEN (PhonePe Purple Theme)
 // ═════════════════════════════════════════════════════════════════
 class HistoryScreen extends ConsumerWidget {
   const HistoryScreen({super.key});
@@ -1811,40 +2041,163 @@ class HistoryScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final txns = ref.watch(txnsP);
+
     return Scaffold(
-      appBar: AppBar(title: const Text('History')),
-      body: txns.isEmpty
-          ? const Center(child: Text('No transactions yet'))
-          : ListView.builder(
-              itemCount: txns.length,
-              itemBuilder: (_, i) {
-                final t = txns[i];
-                final c = t['type'] == 'credit';
-                final failed = t['status'] == 'failed';
-                return ListTile(
-                  leading: Icon(
-                    failed
-                        ? Icons.close
-                        : c
-                            ? Icons.arrow_downward
-                            : Icons.arrow_upward,
-                    color: failed
-                        ? AppConfig.danger
-                        : c
-                            ? AppConfig.secondary
-                            : AppConfig.primary,
+      backgroundColor: const Color(0xFFF7F7FA),
+      body: SafeArea(
+        child: Column(
+          children: [
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 16),
+              color: const Color(0xFF5F259F),
+              child: const Row(
+                children: [
+                  Icon(Icons.arrow_back, color: Colors.white),
+                  SizedBox(width: 12),
+                  Expanded(
+                    child: Text('Transaction History',
+                        style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 18,
+                            fontWeight: FontWeight.w600)),
                   ),
-                  title: Text(t['payee'] ?? ''),
-                  subtitle: Text(Fmt.dateLong(DateTime.parse(t['createdAt']))),
-                  trailing: Text(
-                    '${c ? '+' : '-'}${Fmt.money(t['amount'])}',
-                    style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        color: failed ? Colors.grey : null),
-                  ),
-                );
-              },
+                  Icon(Icons.help_outline, color: Colors.white),
+                ],
+              ),
             ),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              color: Colors.white,
+              child: Row(
+                children: [
+                  _filterChip('Month', true),
+                  const SizedBox(width: 8),
+                  _filterChip('Categories', false),
+                  const Spacer(),
+                  _filterChip('Filters', false),
+                ],
+              ),
+            ),
+            Expanded(
+              child: txns.isEmpty
+                  ? const Center(child: Text('No transactions yet'))
+                  : ListView.builder(
+                      padding: const EdgeInsets.all(12),
+                      itemCount: txns.length,
+                      itemBuilder: (_, i) {
+                        final t = txns[i];
+                        final failed = t['status'] == 'failed';
+                        return Container(
+                          margin: const EdgeInsets.only(bottom: 10),
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 44,
+                                height: 44,
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF5F259F).withOpacity(0.1),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: const Icon(Icons.north_east,
+                                    color: Color(0xFF5F259F), size: 22),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text('Paid to\n${t['payee'] ?? ''}',
+                                        style: const TextStyle(
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w600)),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                        Fmt.relativeDate(
+                                            DateTime.parse(t['createdAt'])),
+                                        style: const TextStyle(
+                                            fontSize: 11, color: Colors.grey)),
+                                  ],
+                                ),
+                              ),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  Text(Fmt.money(t['amount']),
+                                      style: const TextStyle(
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.bold)),
+                                  const SizedBox(height: 4),
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(failed ? 'Failed' : 'Debited from',
+                                          style: TextStyle(
+                                              fontSize: 10,
+                                              color: failed
+                                                  ? AppConfig.danger
+                                                  : Colors.grey)),
+                                      if (!failed) ...[
+                                        const SizedBox(width: 4),
+                                        Container(
+                                          width: 14,
+                                          height: 14,
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFF5F259F)
+                                                .withOpacity(0.15),
+                                            borderRadius:
+                                                BorderRadius.circular(3),
+                                          ),
+                                          child: const Icon(
+                                              Icons.account_balance,
+                                              size: 8,
+                                              color: Color(0xFF5F259F)),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _filterChip(String label, bool active) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: active ? const Color(0xFF5F259F).withOpacity(0.1) : Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+            color: active ? const Color(0xFF5F259F) : Colors.grey.shade300),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                color: active ? const Color(0xFF5F259F) : Colors.black87,
+              )),
+          const SizedBox(width: 4),
+          Icon(Icons.arrow_drop_down,
+              size: 16, color: active ? const Color(0xFF5F259F) : Colors.grey),
+        ],
+      ),
     );
   }
 }
@@ -2092,7 +2445,8 @@ class BanksScreen extends StatelessWidget {
         children: [
           Card(
             child: ListTile(
-              leading: const Icon(Icons.account_balance, color: AppConfig.primary),
+              leading:
+                  const Icon(Icons.account_balance, color: AppConfig.primary),
               title: const Text('HDFC Bank'),
               subtitle: const Text('•••• 4521'),
               trailing: const Chip(label: Text('Primary')),
@@ -2100,7 +2454,8 @@ class BanksScreen extends StatelessWidget {
           ),
           Card(
             child: ListTile(
-              leading: const Icon(Icons.account_balance, color: AppConfig.primary),
+              leading:
+                  const Icon(Icons.account_balance, color: AppConfig.primary),
               title: const Text('ICICI Bank'),
               subtitle: const Text('•••• 8832'),
             ),
@@ -2125,7 +2480,7 @@ class PayContactScreen extends StatelessWidget {
         itemCount: contacts.length,
         itemBuilder: (_, i) {
           final c = contacts[i];
-          final col = Color(c['color'] as int? ?? 0xFF6C63FF);
+          final col = Color(c['color'] as int? ?? 0xFF5F259F);
           return ListTile(
             leading: CircleAvatar(
               backgroundColor: col.withOpacity(0.2),
@@ -2197,977 +2552,4 @@ class _PayUpiScreenState extends State<PayUpiScreen> {
     );
   }
 }
-
-// ═════════════════════════════════════════════════════════════════
-// PHONEPE-STYLE UI UPGRADE
-// ═════════════════════════════════════════════════════════════════
-
-// ── HOME SHELL with PhonePe Bottom Nav ──────────────────────────
-class HomeShell extends StatefulWidget {
-  const HomeShell({super.key});
-  @override
-  State<HomeShell> createState() => _HomeShellState();
-}
-
-class _HomeShellState extends State<HomeShell> {
-  int _index = 0;
-  final _screens = const [
-    HomeScreen(), HistoryScreen(), SizedBox(), RewardsScreen(), SettingsScreen(),
-  ];
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      body: _screens[_index],
-      bottomNavigationBar: BottomAppBar(
-        shape: const CircularNotchedRectangle(),
-        notchMargin: 8,
-        height: 72,
-        padding: EdgeInsets.zero,
-        color: Theme.of(context).cardColor,
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceAround,
-          children: [
-            _nav(0, Icons.home_rounded, 'Home'),
-            _nav(1, Icons.access_time_rounded, 'History'),
-            const SizedBox(width: 48),
-            _nav(3, Icons.card_giftcard_rounded, 'Rewards'),
-            _nav(4, Icons.settings_rounded, 'Settings'),
-          ],
-        ),
-      ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: () => context.push('/scan'),
-        backgroundColor: const Color(0xFF5F259F),
-        shape: const CircleBorder(),
-        child: const Icon(Icons.qr_code_scanner_rounded, color: Colors.white),
-      ),
-      floatingActionButtonLocation: FloatingActionButtonLocation.centerDocked,
-    );
-  }
-
-  Widget _nav(int i, IconData icon, String label) {
-    final sel = _index == i;
-    return GestureDetector(
-      onTap: () { Feedback.tap(); setState(() => _index = i); },
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, color: sel ? const Color(0xFF5F259F) : Colors.grey, size: 24),
-          const SizedBox(height: 2),
-          Text(label, style: TextStyle(
-            fontSize: 11,
-            fontWeight: sel ? FontWeight.w600 : FontWeight.w400,
-            color: sel ? const Color(0xFF5F259F) : Colors.grey,
-          )),
-        ],
-      ),
-    );
-  }
-}
-
-// ── HOME SCREEN with PhonePe Money Transfer Icons ───────────────
-class HomeScreen extends ConsumerWidget {
-  const HomeScreen({super.key});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final bal = ref.watch(balanceP);
-    final txns = ref.watch(txnsP);
-    final user = Repo.instance.profile();
-
-    return Scaffold(
-      backgroundColor: const Color(0xFFF7F7FA),
-      body: SafeArea(
-        child: ListView(
-          padding: EdgeInsets.zero,
-          children: [
-            // Top Profile Bar
-            Container(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
-              color: Colors.white,
-              child: Row(
-                children: [
-                  Container(
-                    width: 40, height: 40,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF5F259F).withOpacity(0.1),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: const Icon(Icons.person, color: Color(0xFF5F259F)),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(user['name'] ?? 'User',
-                            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                        Text(user['upi'] ?? '',
-                            style: const TextStyle(fontSize: 12, color: Colors.grey)),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.help_outline, color: Colors.grey),
-                    onPressed: () {},
-                  ),
-                ],
-              ),
-            ),
-
-            // Wallet Balance Card (PhonePe style)
-            Container(
-              margin: const EdgeInsets.all(16),
-              padding: const EdgeInsets.all(20),
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  colors: [Color(0xFF5F259F), Color(0xFF8B3DFF)],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
-                borderRadius: BorderRadius.circular(20),
-                boxShadow: [
-                  BoxShadow(
-                    color: const Color(0xFF5F259F).withOpacity(0.3),
-                    blurRadius: 20, offset: const Offset(0, 8),
-                  ),
-                ],
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text('Wallet Balance',
-                          style: TextStyle(color: Colors.white70, fontSize: 14)),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withOpacity(0.2),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: const Text('DEMO',
-                            style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold)),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Text(Fmt.money(bal),
-                      style: const TextStyle(fontSize: 32, fontWeight: FontWeight.w800, color: Colors.white)),
-                  const SizedBox(height: 4),
-                  const Text('Tap to view details',
-                      style: TextStyle(color: Colors.white70, fontSize: 11)),
-                ],
-              ),
-            ),
-
-            // Money Transfers (PhonePe-style purple circles)
-            Container(
-              margin: const EdgeInsets.symmetric(horizontal: 16),
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('Money Transfers',
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 16),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceAround,
-                    children: [
-                      _transferIcon(Icons.phone_android, 'To Mobile\nNumber', () => context.push('/pay-contact')),
-                      _transferIcon(Icons.account_balance, 'To Bank &\nSelf A/c', () => context.push('/banks')),
-                      _transferIcon(Icons.arrow_downward, 'Receive\nMoney', () => context.push('/receive')),
-                      _transferIcon(Icons.currency_rupee, 'Check\nBalance', () => context.push('/check-balance')),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-
-            const SizedBox(height: 12),
-
-            // Recharge & Bills Grid
-            Container(
-              margin: const EdgeInsets.symmetric(horizontal: 16),
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('Recharge & Bills',
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 16),
-                  GridView.count(
-                    crossAxisCount: 4,
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    crossAxisSpacing: 8,
-                    mainAxisSpacing: 16,
-                    childAspectRatio: 0.85,
-                    children: [
-                      _billIcon(Icons.phone_android, 'Mobile\nRecharge', Colors.blue),
-                      _billIcon(Icons.credit_card, 'Credit Card\nBill', Colors.green),
-                      _billIcon(Icons.bolt, 'Electricity\nBill', Colors.orange),
-                      _billIcon(Icons.account_balance_wallet, 'Loan\nRepayment', Colors.red),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-
-            const SizedBox(height: 12),
-
-            // Offers section
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Row(
-                children: [
-                  Expanded(child: _offerCard('Refer & Earn', 'Get ₹200', Icons.card_giftcard, Colors.orange)),
-                  const SizedBox(width: 8),
-                  Expanded(child: _offerCard('Insurance', '20% Off', Icons.shield, Colors.green)),
-                ],
-              ),
-            ),
-
-            const SizedBox(height: 12),
-
-            // Recent Transactions
-            Container(
-              margin: const EdgeInsets.symmetric(horizontal: 16),
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('Recent Transactions',
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 12),
-                  ...txns.take(5).map((t) {
-                    final isCredit = t['type'] == 'credit';
-                    return ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: Container(
-                        width: 40, height: 40,
-                        decoration: BoxDecoration(
-                          color: (isCredit ? Colors.green : const Color(0xFF5F259F)).withOpacity(0.1),
-                          shape: BoxShape.circle,
-                        ),
-                        child: Icon(
-                          isCredit ? Icons.arrow_downward : Icons.arrow_upward,
-                          color: isCredit ? Colors.green : const Color(0xFF5F259F),
-                          size: 20,
-                        ),
-                      ),
-                      title: Text(t['payee'] ?? '',
-                          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                      subtitle: Text(Fmt.relativeDate(DateTime.parse(t['createdAt'])),
-                          style: const TextStyle(fontSize: 11, color: Colors.grey)),
-                      trailing: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          Text('${isCredit ? '+' : '-'}${Fmt.money(t['amount'])}',
-                              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
-                          Text('Debited from HDFC',
-                              style: const TextStyle(fontSize: 10, color: Colors.grey)),
-                        ],
-                      ),
-                    );
-                  }),
-                ],
-              ),
-            ),
-
-            const SizedBox(height: 100),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _transferIcon(IconData icon, String label, VoidCallback onTap) {
-    return GestureDetector(
-      onTap: () { Feedback.tap(); onTap(); },
-      child: Column(
-        children: [
-          Container(
-            width: 60, height: 60,
-            decoration: BoxDecoration(
-              color: const Color(0xFF5F259F).withOpacity(0.1),
-              shape: BoxShape.circle,
-            ),
-            child: Icon(icon, color: const Color(0xFF5F259F), size: 28),
-          ),
-          const SizedBox(height: 8),
-          Text(label, textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w500, height: 1.2)),
-        ],
-      ),
-    );
-  }
-
-  Widget _billIcon(IconData icon, String label, Color color) {
-    return GestureDetector(
-      onTap: () => context.push('/bills'),
-      child: Column(
-        children: [
-          Container(
-            width: 48, height: 48,
-            decoration: BoxDecoration(
-              color: color.withOpacity(0.1),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Icon(icon, color: color, size: 24),
-          ),
-          const SizedBox(height: 6),
-          Text(label, textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 10, height: 1.2)),
-        ],
-      ),
-    );
-  }
-
-  Widget _offerCard(String title, String subtitle, IconData icon, Color color) {
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: color.withOpacity(0.08),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: color.withOpacity(0.2)),
-      ),
-      child: Row(
-        children: [
-          Icon(icon, color: color, size: 28),
-          const SizedBox(width: 10),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(title, style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: color)),
-              Text(subtitle, style: const TextStyle(fontSize: 11, color: Colors.grey)),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-// ── PHONEPE-STYLE RECEIPT SCREEN ────────────────────────────────
-class PremiumResultScreen extends StatefulWidget {
-  final Map<String, dynamic> flow;
-  const PremiumResultScreen({super.key, required this.flow});
-  @override
-  State<PremiumResultScreen> createState() => _PremiumResultScreenState();
-}
-
-class _PremiumResultScreenState extends State<PremiumResultScreen>
-    with SingleTickerProviderStateMixin {
-  late AnimationController _ctrl;
-  late Animation<double> _scale;
-
-  @override
-  void initState() {
-    super.initState();
-    _ctrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 600))..forward();
-    _scale = CurvedAnimation(parent: _ctrl, curve: Curves.elasticOut);
-    Feedback.success();
-  }
-
-  @override
-  void dispose() { _ctrl.dispose(); super.dispose(); }
-
-  @override
-  Widget build(BuildContext context) {
-    final t = widget.flow['txn'] as Map<String, dynamic>? ?? {};
-    final ok = widget.flow['success'] as bool? ?? true;
-    final txnId = (t['id'] ?? '').toString();
-    final utr = 'UTR${DateTime.now().millisecondsSinceEpoch % 1000000000}';
-    final payeeName = (t['payee'] ?? 'Unknown').toString();
-    final payeeUpi = (t['upi'] ?? '').toString();
-    final amount = t['amount'] ?? 0;
-
-    return Scaffold(
-      backgroundColor: const Color(0xFFF7F7FA),
-      body: SafeArea(
-        child: Column(
-          children: [
-            // Green Header (PhonePe style)
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
-              color: ok ? const Color(0xFF1A7F37) : AppConfig.danger,
-              child: Row(
-                children: [
-                  GestureDetector(
-                    onTap: () => context.go('/app'),
-                    child: const Icon(Icons.arrow_back, color: Colors.white),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          ok ? 'Transaction Successful' : 'Transaction Failed',
-                          style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600),
-                        ),
-                        Text(Fmt.dateLong(DateTime.now()),
-                            style: const TextStyle(color: Colors.white70, fontSize: 11)),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-
-            Expanded(
-              child: SingleChildScrollView(
-                child: Column(
-                  children: [
-                    // Paid to Section (white card)
-                    Container(
-                      margin: const EdgeInsets.all(12),
-                      padding: const EdgeInsets.all(20),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text('Paid to', style: TextStyle(fontSize: 13, color: Colors.grey)),
-                          const SizedBox(height: 12),
-                          Row(
-                            children: [
-                              Container(
-                                width: 50, height: 50,
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFF5F259F).withOpacity(0.15),
-                                  shape: BoxShape.circle,
-                                ),
-                                child: Center(
-                                  child: Text(
-                                    payeeName.isNotEmpty ? payeeName[0] : 'U',
-                                    style: const TextStyle(fontSize: 22, color: Color(0xFF5F259F), fontWeight: FontWeight.bold),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(payeeName,
-                                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                                    Text(payeeUpi,
-                                        style: const TextStyle(fontSize: 12, color: Colors.grey)),
-                                  ],
-                                ),
-                              ),
-                              Text(Fmt.money(amount),
-                                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-
-                    // Transfer Details (expandable card)
-                    Container(
-                      margin: const EdgeInsets.symmetric(horizontal: 12),
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      child: Column(
-                        children: [
-                          Row(
-                            children: [
-                              const Icon(Icons.receipt_long, size: 20, color: Colors.black54),
-                              const SizedBox(width: 8),
-                              const Expanded(
-                                child: Text('Transfer Details',
-                                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                              ),
-                              Icon(Icons.expand_less, color: Colors.grey[600]),
-                            ],
-                          ),
-                          const Divider(height: 24),
-                          _detailRow('Transaction ID', txnId.length > 20 ? txnId.substring(0, 20) : txnId, copyable: true),
-                          const SizedBox(height: 8),
-                          _detailRow('UTR', utr, copyable: true),
-                          const SizedBox(height: 8),
-                          _detailRow('Debited from', 'HDFC Bank •••• 4521'),
-                        ],
-                      ),
-                    ),
-
-                    // Action icons row
-                    Container(
-                      margin: const EdgeInsets.all(12),
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceAround,
-                        children: [
-                          _receiptAction(Icons.north_east, 'Send Again', () => context.go('/app')),
-                          _receiptAction(Icons.access_time, 'View History', () => context.go('/app')),
-                          _receiptAction(Icons.call_split, 'Split Expense', () {}),
-                          _receiptAction(Icons.share, 'Share Receipt', () {
-                            Share.share('Payment of ${Fmt.money(amount)} to $payeeName successful! UTR: $utr');
-                          }),
-                        ],
-                      ),
-                    ),
-
-                    // Support
-                    Container(
-                      margin: const EdgeInsets.symmetric(horizontal: 12),
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      child: const Row(
-                        children: [
-                          Icon(Icons.help_outline, size: 20),
-                          SizedBox(width: 12),
-                          Expanded(
-                              child: Text('Contact Support',
-                                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500))),
-                          Icon(Icons.chevron_right, size: 20, color: Colors.grey),
-                        ],
-                      ),
-                    ),
-
-                    // Powered by
-                    const Padding(
-                      padding: EdgeInsets.all(20),
-                      child: Column(
-                        children: [
-                          Text('Powered by',
-                              style: TextStyle(fontSize: 10, color: Colors.grey)),
-                          SizedBox(height: 4),
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text('UPI', style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF5F259F), fontSize: 14)),
-                              SizedBox(width: 6),
-                              Text('Nox Pay', style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF1A7F37), fontSize: 14)),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-
-                    const SizedBox(height: 80),
-                  ],
-                ),
-              ),
-            ),
-
-            // DONE button
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(16),
-              color: Colors.white,
-              child: FilledButton(
-                style: FilledButton.styleFrom(
-                  backgroundColor: const Color(0xFF5F259F),
-                  minimumSize: const Size.fromHeight(50),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-                onPressed: () => context.go('/app'),
-                child: const Text('DONE', style: TextStyle(fontWeight: FontWeight.bold)),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _detailRow(String label, String val, {bool copyable = false}) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SizedBox(
-          width: 100,
-          child: Text(label, style: const TextStyle(fontSize: 12, color: Colors.grey)),
-        ),
-        Expanded(
-          child: Text(val, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
-        ),
-        if (copyable)
-          const Icon(Icons.copy, size: 14, color: Colors.grey),
-      ],
-    );
-  }
-
-  Widget _receiptAction(IconData icon, String label, VoidCallback onTap) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Column(
-        children: [
-          Container(
-            width: 48, height: 48,
-            decoration: BoxDecoration(
-              color: const Color(0xFF5F259F).withOpacity(0.1),
-              shape: BoxShape.circle,
-            ),
-            child: Icon(icon, color: const Color(0xFF5F259F), size: 22),
-          ),
-          const SizedBox(height: 6),
-          Text(label, style: const TextStyle(fontSize: 10)),
-        ],
-      ),
-    );
-  }
-}
-
-// ── CHECK BALANCE SCREEN (PhonePe style) ────────────────────────
-class CheckBalanceScreen extends StatefulWidget {
-  const CheckBalanceScreen({super.key});
-  @override
-  State<CheckBalanceScreen> createState() => _CheckBalanceScreenState();
-}
-
-class _CheckBalanceScreenState extends State<CheckBalanceScreen>
-    with SingleTickerProviderStateMixin {
-  bool _revealed = false;
-  late AnimationController _ctrl;
-
-  @override
-  void initState() {
-    super.initState();
-    _ctrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 800))..forward();
-  }
-
-  @override
-  void dispose() { _ctrl.dispose(); super.dispose(); }
-
-  @override
-  Widget build(BuildContext context) {
-    final bal = Repo.instance.balance();
-
-    return Scaffold(
-      backgroundColor: const Color(0xFF0F0F1A),
-      body: SafeArea(
-        child: Column(
-          children: [
-            Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  children: [
-                    const SizedBox(height: 40),
-                    ScaleTransition(
-                      scale: CurvedAnimation(parent: _ctrl, curve: Curves.elasticOut),
-                      child: Container(
-                        width: 90, height: 90,
-                        decoration: const BoxDecoration(
-                          color: Color(0xFF1EA958),
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(Icons.check, color: Colors.white, size: 50),
-                      ),
-                    ),
-                    const SizedBox(height: 24),
-                    const Text('Bank balance fetched successfully',
-                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: Colors.white)),
-                    const SizedBox(height: 40),
-
-                    // Bank Card
-                    Container(
-                      padding: const EdgeInsets.all(20),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF1C1C2E),
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      child: Column(
-                        children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Container(
-                                width: 32, height: 32,
-                                decoration: BoxDecoration(
-                                  color: Colors.white,
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: const Icon(Icons.account_balance, size: 18, color: Color(0xFF5F259F)),
-                              ),
-                              const SizedBox(width: 10),
-                              const Text('HDFC Bank - 4521',
-                                  style: TextStyle(fontWeight: FontWeight.w500, color: Colors.white)),
-                            ],
-                          ),
-                          const SizedBox(height: 16),
-                          const Text('Available Balance',
-                              style: TextStyle(fontSize: 12, color: Colors.white60)),
-                          const SizedBox(height: 8),
-                          Text(_revealed ? Fmt.money(bal) : '₹ ••••••••',
-                              style: const TextStyle(fontSize: 32, fontWeight: FontWeight.w800, color: Colors.white)),
-                          const SizedBox(height: 12),
-                          if (!_revealed)
-                            TextButton(
-                              onPressed: () { Feedback.tap(); setState(() => _revealed = true); },
-                              child: const Text('Tap to Reveal Balance',
-                                  style: TextStyle(color: Color(0xFF8B3DFF))),
-                            ),
-                        ],
-                      ),
-                    ),
-
-                    const SizedBox(height: 40),
-
-                    // Sponsored Links
-                    const Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text('Sponsored Links',
-                          style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Colors.white)),
-                    ),
-                    const SizedBox(height: 16),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceAround,
-                      children: [
-                        _sponsored('Kotak811', Icons.business, Colors.red),
-                        _sponsored('RummyCircle', Icons.casino, Colors.orange),
-                        _sponsored('Shopsy', Icons.shopping_bag, Colors.purple),
-                        _sponsored('A23 Rummy', Icons.style, Colors.brown),
-                      ],
-                    ),
-
-                    const SizedBox(height: 24),
-                    Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF1C1C2E),
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      child: const Row(
-                        children: [
-                          Icon(Icons.trending_up, color: Colors.green),
-                          SizedBox(width: 12),
-                          Expanded(
-                            child: Text('Grow your money with Best SIP Funds. Start with just Rs. 100.',
-                                style: TextStyle(color: Colors.white70, fontSize: 12)),
-                          ),
-                          Icon(Icons.chevron_right, color: Colors.white54),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            // DONE button
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(16),
-              color: const Color(0xFF1C1C2E),
-              child: FilledButton(
-                style: FilledButton.styleFrom(
-                  backgroundColor: const Color(0xFF5F259F),
-                  minimumSize: const Size.fromHeight(50),
-                ),
-                onPressed: () => context.pop(),
-                child: const Text('DONE', style: TextStyle(fontWeight: FontWeight.bold)),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _sponsored(String name, IconData icon, Color color) {
-    return Column(
-      children: [
-        Container(
-          width: 48, height: 48,
-          decoration: BoxDecoration(
-            color: color.withOpacity(0.2),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Icon(icon, color: color, size: 24),
-        ),
-        const SizedBox(height: 6),
-        Text(name, style: const TextStyle(fontSize: 10, color: Colors.white70)),
-      ],
-    );
-  }
-}
-
-class HistoryScreen extends ConsumerWidget {
-  const HistoryScreen({super.key});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final txns = ref.watch(txnsP);
-
-    return Scaffold(
-      backgroundColor: const Color(0xFFF7F7FA),
-      body: SafeArea(
-        child: Column(
-          children: [
-            // Purple Header
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 16),
-              color: const Color(0xFF5F259F),
-              child: const Row(
-                children: [
-                  Icon(Icons.arrow_back, color: Colors.white),
-                  SizedBox(width: 12),
-                  Expanded(
-                    child: Text('Transaction History',
-                        style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w600)),
-                  ),
-                  Icon(Icons.help_outline, color: Colors.white),
-                ],
-              ),
-            ),
-
-            // Filter row
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              color: Colors.white,
-              child: Row(
-                children: [
-                  _filterChip('Month', true),
-                  const SizedBox(width: 8),
-                  _filterChip('Categories', false),
-                  const Spacer(),
-                  _filterChip('Filters', false),
-                ],
-              ),
-            ),
-
-            // Transaction list
-            Expanded(
-              child: txns.isEmpty
-                  ? const Center(child: Text('No transactions yet'))
-                  : ListView.builder(
-                      padding: const EdgeInsets.all(12),
-                      itemCount: txns.length,
-                      itemBuilder: (_, i) {
-                        final t = txns[i];
-                        final failed = t['status'] == 'failed';
-                        final isCredit = t['type'] == 'credit';
-                        return Container(
-                          margin: const EdgeInsets.only(bottom: 10),
-                          padding: const EdgeInsets.all(14),
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Row(
-                            children: [
-                              Container(
-                                width: 44, height: 44,
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFF5F259F).withOpacity(0.1),
-                                  shape: BoxShape.circle,
-                                ),
-                                child: Icon(
-                                  Icons.north_east,
-                                  color: const Color(0xFF5F259F),
-                                  size: 22,
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text('Paid to\n${t['payee'] ?? ''}',
-                                        style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                                    const SizedBox(height: 4),
-                                    Text(Fmt.relativeDate(DateTime.parse(t['createdAt'])),
-                                        style: const TextStyle(fontSize: 11, color: Colors.grey)),
-                                  ],
-                                ),
-                              ),
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.end,
-                                children: [
-                                  Text(Fmt.money(t['amount']),
-                                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                                  const SizedBox(height: 4),
-                                  Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Text(
-                                        failed ? 'Failed' : 'Debited from',
-                                        style: TextStyle(
-                                          fontSize: 10,
-                                          color: failed ? AppConfig.danger : Colors.grey,
-                                        ),
-                                      ),
-                                      if (!failed) ...[
-                                        const SizedBox(width: 4),
-                                        Container(
-                                          width: 14, height: 14,
-                                          decoration: BoxDecoration(
-                                            color: const Color(0xFF5F259F).withOpacity(0.15),
-                                            borderRadius: BorderRadius.circular(3),
-                                          ),
-                                          child: const Icon(Icons.account_balance, size: 8, color: Color(0xFF5F259F)),
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        );
-                      },
-                    ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _filterChip(String label, bool active) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      decoration: BoxDecoration(
-        color: active ? const Color(0xFF5F259F).withOpacity(0.1) : Colors.white,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: active ? const Color(0xFF5F259F) : Colors.grey.shade300),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(label, style: TextStyle(
-            fontSize: 12,
-            fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-            color: active ? const Color(0xFF5F259F) : Colors.black87,
-          )),
-          const SizedBox(width: 4),
-          Icon(Icons.arrow_drop_down, size: 16, color: active ? const Color(0xFF5F259F) : Colors.grey),
-        ],
-      ),
-    );
-  }
 }
