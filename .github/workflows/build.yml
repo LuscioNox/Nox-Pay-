@@ -194,6 +194,21 @@ jobs:
           </resources>
           EOF
 
+          # 10. Create default app icon
+          mkdir -p android/app/src/main/res/mipmap-hdpi
+          mkdir -p android/app/src/main/res/mipmap-mdpi
+          mkdir -p android/app/src/main/res/mipmap-xhdpi
+          mkdir -p android/app/src/main/res/mipmap-xxhdpi
+          mkdir -p android/app/src/main/res/mipmap-xxxhdpi
+
+          curl -sL -o /tmp/icon.png "https://cdn-icons-png.flaticon.com/512/732/732228.png"
+
+          cp /tmp/icon.png android/app/src/main/res/mipmap-hdpi/ic_launcher.png
+          cp /tmp/icon.png android/app/src/main/res/mipmap-mdpi/ic_launcher.png
+          cp /tmp/icon.png android/app/src/main/res/mipmap-xhdpi/ic_launcher.png
+          cp /tmp/icon.png android/app/src/main/res/mipmap-xxhdpi/ic_launcher.png
+          cp /tmp/icon.png android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+
       - name: Get Dependencies
         run: flutter pub get
 
