@@ -832,10 +832,10 @@ class HomeScreen extends ConsumerWidget {
                     mainAxisSpacing: 16,
                     childAspectRatio: 0.85,
                     children: [
-                      _billIcon(Icons.phone_android, 'Mobile\nRecharge', Colors.blue),
-                      _billIcon(Icons.credit_card, 'Credit Card\nBill', Colors.green),
-                      _billIcon(Icons.bolt, 'Electricity\nBill', Colors.orange),
-                      _billIcon(Icons.account_balance_wallet, 'Loan\nRepayment', Colors.red),
+                      _billIcon(context, Icons.phone_android, 'Mobile\nRecharge', Colors.blue),
+_billIcon(context, Icons.credit_card, 'Credit Card\nBill', Colors.green),
+_billIcon(context, Icons.bolt, 'Electricity\nBill', Colors.orange),
+_billIcon(context, Icons.account_balance_wallet, 'Loan\nRepayment', Colors.red),
                     ],
                   ),
                 ],
@@ -944,7 +944,7 @@ class HomeScreen extends ConsumerWidget {
     );
   }
 
-  Widget _billIcon(IconData icon, String label, Color color) {
+  Widget _billIcon(BuildContext context, IconData icon, String label, Color color) {
     return GestureDetector(
       onTap: () => context.push('/bills'),
       child: Column(
