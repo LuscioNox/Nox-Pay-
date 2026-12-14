@@ -1,6 +1,5 @@
-
 name: paypulse
-description: PayPulse — original UPI-style demo payment app.
+description: Nox Pay — original UPI-style demo payment app. 100% offline, simulated.
 publish_to: 'none'
 version: 1.0.0+1
 
@@ -26,7 +25,7 @@ dependencies:
   shimmer: ^3.0.0
   confetti: ^0.7.0
   pdf: ^3.11.1
-  printing: ^5.13.1
+  printing: ^5.14.2
   share_plus: ^9.0.0
   flutter_local_notifications: ^17.2.2
   intl: ^0.19.0
@@ -42,5 +41,6 @@ flutter:
   uses-material-design: true
   assets:
     - assets/
+    - assets/logo.png
     - assets/sounds/
     - assets/lottie/
