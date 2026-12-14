@@ -30,11 +30,11 @@ jobs:
           # 1. Create Folders
           mkdir -p android/app/src/main/kotlin/com/paypulse/app
           mkdir -p android/app/src/main/res/values
+          mkdir -p android/gradle/wrapper
           mkdir -p assets/sounds assets/lottie
           touch assets/.keep assets/sounds/.keep assets/lottie/.keep
 
-          # 2. Fix Gradle Wrapper Version (Fixes Gradle 8.4 requirement)
-          mkdir -p android/gradle/wrapper
+          # 2. Fix Gradle Wrapper Version
           cat > android/gradle/wrapper/gradle-wrapper.properties <<'EOF'
           distributionBase=GRADLE_USER_HOME
           distributionPath=wrapper/dists
@@ -98,46 +98,46 @@ jobs:
           EOF
 
           # 6. app/build.gradle.kts
-cat > android/app/build.gradle.kts <<'EOF'
-plugins {
-    id("com.android.application")
-    id("kotlin-android")
-    id("dev.flutter.flutter-gradle-plugin")
-}
-android {
-    namespace = "com.paypulse.app"
-    compileSdk = 35
-    ndkVersion = "26.1.10909125"
-    compileOptions {
-        isCoreLibraryDesugaringEnabled = true
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-    defaultConfig {
-        applicationId = "com.paypulse.app"
-        minSdk = 21
-        targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
-    }
-    buildTypes {
-        release {
-            signingConfig = signingConfigs.getByName("debug")
-            isMinifyEnabled = false
-            isShrinkResources = false
-        }
-    }
-}
-flutter {
-    source = "../.."
-}
-dependencies {
-    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
-}
-EOF
+          cat > android/app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("kotlin-android")
+              id("dev.flutter.flutter-gradle-plugin")
+          }
+          android {
+              namespace = "com.paypulse.app"
+              compileSdk = 35
+              ndkVersion = "26.1.10909125"
+              compileOptions {
+                  isCoreLibraryDesugaringEnabled = true
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+              defaultConfig {
+                  applicationId = "com.paypulse.app"
+                  minSdk = 21
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0.0"
+              }
+              buildTypes {
+                  release {
+                      signingConfig = signingConfigs.getByName("debug")
+                      isMinifyEnabled = false
+                      isShrinkResources = false
+                  }
+              }
+          }
+          flutter {
+              source = "../.."
+          }
+          dependencies {
+              coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+          }
+          EOF
 
           # 7. MainActivity.kt
           cat > android/app/src/main/kotlin/com/paypulse/app/MainActivity.kt <<'EOF'
