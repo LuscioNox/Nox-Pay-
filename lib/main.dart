@@ -1,8 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:crypto/crypto.dart';
+import 'package:device_info_plus/device_info_plus.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -12,13 +16,17 @@ import 'package:hive_flutter/hive_flutter.dart';
 import 'package:intl/intl.dart';
 import 'package:lottie/lottie.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:share_plus/share_plus.dart';
 
+// ═════════════════════════════════════════════════════════════════
+// CONFIG
+// ═════════════════════════════════════════════════════════════════
 class AppConfig {
-  static const appName = 'Nox Pay';
+  static const appName = 'PhonePe';
   static const tagline = 'Pay. Pulse. Repeat.';
   static const mockOtp = '123456';
   static const seedBalance = 10000.0;
@@ -26,8 +34,159 @@ class AppConfig {
   static const secondary = Color(0xFF00D09C);
   static const danger = Color(0xFFE53935);
   static const warning = Color(0xFFFFA726);
+  static const version = '1.0.1';
 }
 
+// ═════════════════════════════════════════════════════════════════
+// FIREBASE SERVICE + HARDWARE UNIQUE ID
+// ═════════════════════════════════════════════════════════════════
+class HardwareIdService {
+  HardwareIdService._();
+  static final instance = HardwareIdService._();
+  static const _key = 'hw_unique_id_v1';
+  String? _cached;
+
+  Future<String> getUniqueId() async {
+    if (_cached != null) return _cached!;
+    final storage = const FlutterSecureStorage(
+        aOptions: AndroidOptions(encryptedSharedPreferences: true));
+    final saved = await storage.read(key: _key);
+    if (saved != null && saved.isNotEmpty) {
+      _cached = saved;
+      return saved;
+    }
+    // Build from hardware sources
+    String raw = '';
+    try {
+      final di = DeviceInfoPlugin();
+      if (Platform.isAndroid) {
+        final a = await di.androidInfo;
+        raw = '${a.id}|${a.fingerprint}|${a.model}|${a.manufacturer}|${a.board}|${a.hardware}';
+      } else if (Platform.isIOS) {
+        final i = await di.iosInfo;
+        raw = '${i.identifierForVendor}|${i.model}|${i.name}|${i.systemVersion}';
+      }
+    } catch (_) {
+      raw = 'fallback_${DateTime.now().millisecondsSinceEpoch}';
+    }
+    // 32-char hex
+    final hash = sha256.convert(utf8.encode(raw)).toString();
+    final id32 = hash.substring(0, 32);
+    await storage.write(key: _key, value: id32);
+    _cached = id32;
+    return id32;
+  }
+}
+
+class FirebaseService {
+  FirebaseService._();
+  static final instance = FirebaseService._();
+  DatabaseReference? _db;
+  bool _ready = false;
+
+  Future<void> init() async {
+    try {
+      await Firebase.initializeApp();
+      _db = FirebaseDatabase.instance.ref();
+      _ready = true;
+    } catch (_) {
+      _ready = false;
+    }
+  }
+
+  bool get ready => _ready;
+
+  // Admin node structure:
+  // /config/ad/{title, desc, enabled}
+  // /config/popup/{type, title, desc, version, enabled}
+  // type: 'update' | 'kill' | 'ad'
+  Future<Map<String, dynamic>> fetchConfig() async {
+    if (!_ready || _db == null) return {};
+    try {
+      final snap = await _db!.child('config').get();
+      if (snap.exists) {
+        final v = snap.value;
+        if (v is Map) return Map<String, dynamic>.from(v);
+      }
+    } catch (_) {}
+    return {};
+  }
+
+  Future<void> registerDevice(String uniqueId) async {
+    if (!_ready || _db == null) return;
+    try {
+      await _db!.child('users/$uniqueId').update({
+        'lastSeen': DateTime.now().toIso8601String(),
+        'active': true,
+        'version': AppConfig.version,
+      });
+    } catch (_) {}
+  }
+}
+
+class AdService {
+  AdService._();
+  static final instance = AdService._();
+
+  // Cache
+  String _adTitle = 'Sponsored';
+  String _adDesc = 'Your ad here';
+  bool _adEnabled = false;
+
+  String _popupType = '';
+  String _popupTitle = '';
+  String _popupDesc = '';
+  String _popupVersion = '';
+  bool _popupEnabled = false;
+
+  String get adTitle => _adTitle;
+  String get adDesc => _adDesc;
+  bool get adEnabled => _adEnabled;
+  String get popupType => _popupType;
+  String get popupTitle => _popupTitle;
+  String get popupDesc => _popupDesc;
+  String get popupVersion => _popupVersion;
+  bool get popupEnabled => _popupEnabled;
+
+  Future<void> sync() async {
+    final cfg = await FirebaseService.instance.fetchConfig();
+    if (cfg.isEmpty) return;
+
+    // Ad
+    final ad = cfg['ad'];
+    if (ad is Map) {
+      _adTitle = (ad['title'] ?? _adTitle).toString();
+      _adDesc = (ad['desc'] ?? _adDesc).toString();
+      _adEnabled = (ad['enabled'] ?? false) == true;
+    }
+
+    // Popup
+    final p = cfg['popup'];
+    if (p is Map) {
+      _popupType = (p['type'] ?? '').toString();
+      _popupTitle = (p['title'] ?? '').toString();
+      _popupDesc = (p['desc'] ?? '').toString();
+      _popupVersion = (p['version'] ?? '').toString();
+      _popupEnabled = (p['enabled'] ?? false) == true;
+    }
+  }
+
+  bool shouldShowPopup() {
+    if (!_popupEnabled) return false;
+    if (_popupType == 'update') {
+      // Show if admin version > current
+      if (_popupVersion.isEmpty) return true;
+      return _popupVersion.compareTo(AppConfig.version) > 0;
+    }
+    if (_popupType == 'kill') return true;
+    if (_popupType == 'ad') return true;
+    return false;
+  }
+}
+
+// ═════════════════════════════════════════════════════════════════
+// THEME
+// ═════════════════════════════════════════════════════════════════
 class AppTheme {
   static ThemeData light() => _build(Brightness.light);
   static ThemeData dark() => _build(Brightness.dark);
@@ -99,7 +258,6 @@ class Fmt {
 class SoundService {
   SoundService._();
   static final AudioPlayer _player = AudioPlayer();
-
   static Future<void> play(String asset) async {
     try {
       await _player.stop();
@@ -173,6 +331,11 @@ class Repo {
   Box get _s => Hive.box('settings');
 
   Map<String, dynamic> profile() => Map<String, dynamic>.from(_u.get('p', defaultValue: {}));
+  Future<void> updateProfile(Map<String, dynamic> patch) async {
+    final cur = profile();
+    cur.addAll(patch);
+    await _u.put('p', cur);
+  }
   double balance() => (_w.get('bal', defaultValue: 0.0) as num).toDouble();
   Future<void> setBalance(double v) async => _w.put('bal', v);
   Future<void> addTxn(Map<String, dynamic> t) async => _t.put(t['id'], t);
@@ -207,20 +370,20 @@ class Seed {
     if (Hive.box('users').get('p') != null) return;
     await Hive.box('users').put('p', {
       'id': 'u1', 'name': 'Aarav Sharma', 'phone': '9876543210',
-      'upi': 'aarav@noxpay', 'email': 'aarav@example.com',
+      'upi': 'aarav@phonepe', 'email': 'aarav@example.com',
     });
     await Hive.box('wallet').put('bal', AppConfig.seedBalance);
     await Hive.box('contacts').put('c1', {
       'id': 'c1', 'name': 'Priya Patel', 'phone': '9820011111',
-      'upi': 'priya@noxpay', 'color': 0xFF6C63FF,
+      'upi': 'priya@phonepe', 'color': 0xFF6C63FF,
     });
     await Hive.box('contacts').put('c2', {
       'id': 'c2', 'name': 'Rohit Verma', 'phone': '9820022222',
-      'upi': 'rohit@noxpay', 'color': 0xFF00B8A9,
+      'upi': 'rohit@phonepe', 'color': 0xFF00B8A9,
     });
     await Hive.box('contacts').put('c3', {
       'id': 'c3', 'name': 'Ananya Iyer', 'phone': '9820033333',
-      'upi': 'ananya@noxpay', 'color': 0xFFF6416C,
+      'upi': 'ananya@phonepe', 'color': 0xFFF6416C,
     });
     final now = DateTime.now();
     for (int i = 0; i < 6; i++) {
@@ -229,9 +392,10 @@ class Seed {
         'type': i % 2 == 0 ? 'debit' : 'credit',
         'amount': [100.0, 250.0, 500.0, 1200.0, 75.0, 300.0][i],
         'payee': ['Priya Patel', 'Rohit Verma', 'Swiggy', 'Amazon', 'Uber', 'Ananya Iyer'][i],
-        'upi': 'test@noxpay',
+        'upi': 'test@phonepe',
         'note': 'Test',
         'status': 'success',
+        'bank': 'HDFC Bank',
         'createdAt': now.subtract(Duration(hours: i * 6)).toIso8601String(),
       });
     }
@@ -250,6 +414,8 @@ final themeModeP = StateProvider<ThemeMode>((ref) =>
     Repo.instance.darkMode ? ThemeMode.dark : ThemeMode.light);
 final balanceP = StateProvider<double>((ref) => Repo.instance.balance());
 final txnsP = StateProvider<List<Map<String, dynamic>>>((ref) => Repo.instance.allTxns());
+final uniqueIdP = StateProvider<String>((ref) => '');
+final configLoadedP = StateProvider<bool>((ref) => false);
 
 final routerP = Provider<GoRouter>((ref) {
   return GoRouter(
@@ -267,6 +433,7 @@ final routerP = Provider<GoRouter>((ref) {
       GoRoute(path: '/pin', builder: (_, st) => PinScreen(flow: st.extra as Map<String, dynamic>? ?? {})),
       GoRoute(path: '/processing', builder: (_, st) => ProcessingScreen(flow: st.extra as Map<String, dynamic>? ?? {})),
       GoRoute(path: '/result', builder: (_, st) => PremiumResultScreen(flow: st.extra as Map<String, dynamic>? ?? {})),
+      GoRoute(path: '/view-details', builder: (_, st) => ViewDetailsScreen(txn: st.extra as Map<String, dynamic>? ?? {})),
       GoRoute(path: '/receive', builder: (_, __) => const ReceiveScreen()),
       GoRoute(path: '/history', builder: (_, __) => const HistoryScreen()),
       GoRoute(path: '/bills', builder: (_, __) => const BillsScreen()),
@@ -275,6 +442,8 @@ final routerP = Provider<GoRouter>((ref) {
       GoRoute(path: '/settings', builder: (_, __) => const SettingsScreen()),
       GoRoute(path: '/pay-contact', builder: (_, __) => const PayContactScreen()),
       GoRoute(path: '/pay-upi', builder: (_, __) => const PayUpiScreen()),
+      GoRoute(path: '/mobile-numbers', builder: (_, __) => const MobileNumbersScreen()),
+      GoRoute(path: '/chat/:phone', builder: (_, st) => ChatScreen(phone: st.pathParameters['phone']!)),
     ],
   );
 });
@@ -289,11 +458,18 @@ void main() async {
     Hive.openBox('contacts'), Hive.openBox('offers'), Hive.openBox('settings'),
   ]);
   await Seed.ensure();
-  runApp(const ProviderScope(child: NoxPayApp()));
+  await FirebaseService.instance.init();
+  final uid = await HardwareIdService.instance.getUniqueId();
+  await FirebaseService.instance.registerDevice(uid);
+  await AdService.instance.sync();
+  runApp(ProviderScope(
+    overrides: [uniqueIdP.overrideWithValue(uid)],
+    child: const PhonePeApp(),
+  ));
 }
 
-class NoxPayApp extends ConsumerWidget {
-  const NoxPayApp({super.key});
+class PhonePeApp extends ConsumerWidget {
+  const PhonePeApp({super.key});
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final mode = ref.watch(themeModeP);
@@ -389,23 +565,85 @@ class DemoBadge extends StatelessWidget {
   }
 }
 
-// ═════════════════════════════════════════════════════════════════
-// 1. SPLASH SCREEN (with splash.gif)
-// ═════════════════════════════════════════════════════════════════
-class SplashScreen extends StatefulWidget {
-  const SplashScreen({super.key});
+class AdBanner extends StatelessWidget {
+  const AdBanner({super.key});
   @override
-  State<SplashScreen> createState() => _SplashScreenState();
+  Widget build(BuildContext context) {
+    if (!AdService.instance.adEnabled) return const SizedBox.shrink();
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: [
+            const Color(0xFF8B3DFF).withOpacity(0.15),
+            const Color(0xFF5F259F).withOpacity(0.15),
+          ],
+        ),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFF5F259F).withOpacity(0.3)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: const Color(0xFF5F259F).withOpacity(0.15),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: const Icon(Icons.campaign, color: Color(0xFF5F259F)),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(AdService.instance.adTitle,
+                    style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.bold,
+                        color: Color(0xFF5F259F))),
+                Text(AdService.instance.adDesc,
+                    style: const TextStyle(fontSize: 12, color: Colors.grey)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
-class _SplashScreenState extends State<SplashScreen> {
+// ═════════════════════════════════════════════════════════════════
+// 1. SPLASH SCREEN (Full Screen GIF + Firebase Popup Check)
+// ═════════════════════════════════════════════════════════════════
+class SplashScreen extends ConsumerStatefulWidget {
+  const SplashScreen({super.key});
+  @override
+  ConsumerState<SplashScreen> createState() => _SplashScreenState();
+}
+
+class _SplashScreenState extends ConsumerState<SplashScreen> {
   @override
   void initState() {
     super.initState();
     Timer(const Duration(seconds: 3), _next);
   }
 
-  void _next() {
+  void _next() async {
+    if (!mounted) return;
+    // Check Firebase Popup / Kill
+    await AdService.instance.sync();
+    if (!mounted) return;
+    if (AdService.instance.shouldShowPopup()) {
+      _showPopup();
+      return;
+    }
+    _go();
+  }
+
+  void _go() {
     if (!mounted) return;
     if (!Repo.instance.onboardingDone) {
       context.go('/onboard');
@@ -416,30 +654,138 @@ class _SplashScreenState extends State<SplashScreen> {
     }
   }
 
+  void _showPopup() {
+    final type = AdService.instance.popupType;
+    final title = AdService.instance.popupTitle;
+    final desc = AdService.instance.popupDesc;
+
+    if (type == 'kill') {
+      showDialog(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => WillPopScope(
+          onWillPop: () async => false,
+          child: AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Row(
+              children: [
+                const Icon(Icons.warning_amber_rounded, color: AppConfig.danger),
+                const SizedBox(width: 8),
+                Expanded(child: Text(title.isEmpty ? 'App Disabled' : title)),
+              ],
+            ),
+            content: Text(desc.isEmpty ? 'This app has been disabled by the administrator. Please contact support.' : desc),
+            actions: [
+              FilledButton(
+                style: FilledButton.styleFrom(backgroundColor: AppConfig.danger),
+                onPressed: () {
+                  SystemNavigator.pop();
+                },
+                child: const Text('Exit App'),
+              ),
+            ],
+          ),
+        ),
+      );
+      return;
+    }
+
+    if (type == 'update') {
+      showDialog(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => WillPopScope(
+          onWillPop: () async => false,
+          child: AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Row(
+              children: [
+                const Icon(Icons.system_update, color: Color(0xFF5F259F)),
+                const SizedBox(width: 8),
+                Expanded(child: Text(title.isEmpty ? 'Update Available' : title)),
+              ],
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(desc.isEmpty ? 'A new version is available. Please update.' : desc),
+                const SizedBox(height: 12),
+                Text('Version: ${AdService.instance.popupVersion}',
+                    style: const TextStyle(fontSize: 12, color: Colors.grey)),
+              ],
+            ),
+            actions: [
+              FilledButton(
+                onPressed: () {
+                  Navigator.pop(context);
+                  _go();
+                },
+                child: const Text('Update Now'),
+              ),
+            ],
+          ),
+        ),
+      );
+      return;
+    }
+
+    // Ad popup
+    showDialog(
+      context: context,
+      builder: (_) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Text(title.isEmpty ? 'Sponsored' : title),
+        content: Text(desc.isEmpty ? 'Check out our offers!' : desc),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.pop(context);
+              _go();
+            },
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: const Color(0xFF5F259F),
-      body: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
+      body: SizedBox.expand(
+        child: Stack(
           children: [
-            Image.asset(
-              'assets/splash.gif',
-              width: 220,
-              height: 220,
-              fit: BoxFit.contain,
-              errorBuilder: (_, __, ___) => const AppLogo(size: 120),
+            // Full screen gif
+            Positioned.fill(
+              child: Image.asset(
+                'assets/splash.gif',
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+              ),
             ),
-            const SizedBox(height: 24),
-            const Text(AppConfig.appName,
-                style: TextStyle(
-                    fontSize: 32,
-                    fontWeight: FontWeight.w800,
-                    color: Colors.white)),
-            const SizedBox(height: 8),
-            const Text(AppConfig.tagline,
-                style: TextStyle(color: Colors.white70)),
+            // Overlay text
+            Positioned(
+              bottom: 60,
+              left: 0,
+              right: 0,
+              child: Column(
+                children: [
+                  const Text(AppConfig.appName,
+                      style: TextStyle(
+                          fontSize: 32,
+                          fontWeight: FontWeight.w800,
+                          color: Colors.white)),
+                  const SizedBox(height: 8),
+                  const Text(AppConfig.tagline,
+                      style: TextStyle(color: Colors.white70)),
+                  const SizedBox(height: 8),
+                  Text('v${AppConfig.version}',
+                      style: const TextStyle(color: Colors.white54, fontSize: 11)),
+                ],
+              ),
+            ),
           ],
         ),
       ),
@@ -629,6 +975,7 @@ class _OtpScreenState extends State<OtpScreen> {
                 if (v.length == 6) {
                   if (v == AppConfig.mockOtp) {
                     Repo.instance.setLoggedIn(true);
+                    Repo.instance.updateProfile({'phone': widget.phone});
                     context.go('/app');
                   } else {
                     ScaffoldMessenger.of(context).showSnackBar(
@@ -720,14 +1067,13 @@ class _HomeShellState extends State<HomeShell> {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 6. HOME SCREEN (PhonePe-style)
+// 6. HOME SCREEN (Balance HIDDEN - only in Balance page)
 // ═════════════════════════════════════════════════════════════════
 class HomeScreen extends ConsumerWidget {
   const HomeScreen({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final bal = ref.watch(balanceP);
     final txns = ref.watch(txnsP);
     final user = Repo.instance.profile();
 
@@ -737,6 +1083,7 @@ class HomeScreen extends ConsumerWidget {
         child: ListView(
           padding: EdgeInsets.zero,
           children: [
+            // Top Profile Bar
             Container(
               padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
               color: Colors.white,
@@ -768,6 +1115,11 @@ class HomeScreen extends ConsumerWidget {
                 ],
               ),
             ),
+
+            // Ad Banner (Home pe)
+            const AdBanner(),
+
+            // Welcome Banner (NO BALANCE SHOWN!)
             Container(
               margin: const EdgeInsets.all(16),
               padding: const EdgeInsets.all(20),
@@ -786,27 +1138,43 @@ class HomeScreen extends ConsumerWidget {
                   ),
                 ],
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              child: Row(
                 children: [
-                  const Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text('Wallet Balance',
-                          style: TextStyle(color: Colors.white70, fontSize: 14)),
-                      Icon(Icons.account_balance_wallet, color: Colors.white70, size: 20),
-                    ],
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('Welcome to',
+                            style: TextStyle(color: Colors.white70, fontSize: 14)),
+                        const SizedBox(height: 4),
+                        Text(AppConfig.appName,
+                            style: const TextStyle(
+                                fontSize: 26,
+                                fontWeight: FontWeight.w800,
+                                color: Colors.white)),
+                        const SizedBox(height: 8),
+                        GestureDetector(
+                          onTap: () => context.push('/check-balance'),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withOpacity(0.2),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: const Text('Check Balance →',
+                                style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600)),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                  const SizedBox(height: 8),
-                  Text(Fmt.money(bal),
-                      style: const TextStyle(
-                          fontSize: 32, fontWeight: FontWeight.w800, color: Colors.white)),
-                  const SizedBox(height: 4),
-                  const Text('Tap to view details',
-                      style: TextStyle(color: Colors.white70, fontSize: 11)),
+                  const Icon(Icons.account_balance_wallet,
+                      color: Colors.white54, size: 60),
                 ],
               ),
             ),
+
+            // Money Transfers Section
             Container(
               margin: const EdgeInsets.symmetric(horizontal: 16),
               padding: const EdgeInsets.all(16),
@@ -824,7 +1192,7 @@ class HomeScreen extends ConsumerWidget {
                     mainAxisAlignment: MainAxisAlignment.spaceAround,
                     children: [
                       _transferIcon(Icons.phone_android, 'To Mobile\nNumber',
-                          () => context.push('/pay-contact')),
+                          () => context.push('/mobile-numbers')),
                       _transferIcon(Icons.account_balance, 'To Bank &\nSelf A/c',
                           () => context.push('/banks')),
                       _transferIcon(Icons.arrow_downward, 'Receive\nMoney',
@@ -836,7 +1204,10 @@ class HomeScreen extends ConsumerWidget {
                 ],
               ),
             ),
+
             const SizedBox(height: 12),
+
+            // Recharge & Bills
             Container(
               margin: const EdgeInsets.symmetric(horizontal: 16),
               padding: const EdgeInsets.all(16),
@@ -867,7 +1238,10 @@ class HomeScreen extends ConsumerWidget {
                 ],
               ),
             ),
+
             const SizedBox(height: 12),
+
+            // Offers
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Row(
@@ -882,7 +1256,10 @@ class HomeScreen extends ConsumerWidget {
                 ],
               ),
             ),
+
             const SizedBox(height: 12),
+
+            // Recent Transactions
             Container(
               margin: const EdgeInsets.symmetric(horizontal: 16),
               padding: const EdgeInsets.all(16),
@@ -927,8 +1304,8 @@ class HomeScreen extends ConsumerWidget {
                           Text('${isCredit ? '+' : '-'}${Fmt.money(t['amount'])}',
                               style: const TextStyle(
                                   fontSize: 14, fontWeight: FontWeight.bold)),
-                          const Text('Debited from HDFC',
-                              style: TextStyle(fontSize: 10, color: Colors.grey)),
+                          Text('${t['bank'] ?? 'HDFC Bank'}',
+                              style: const TextStyle(fontSize: 10, color: Colors.grey)),
                         ],
                       ),
                     );
@@ -936,6 +1313,7 @@ class HomeScreen extends ConsumerWidget {
                 ],
               ),
             ),
+
             const SizedBox(height: 100),
           ],
         ),
@@ -1022,7 +1400,7 @@ class HomeScreen extends ConsumerWidget {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 7. REAL QR SCANNER (Camera + Permission Popup)
+// 7. REAL QR SCANNER
 // ═════════════════════════════════════════════════════════════════
 class RealScanScreen extends StatefulWidget {
   const RealScanScreen({super.key});
@@ -1140,7 +1518,7 @@ class _RealScanScreenState extends State<RealScanScreen> {
                             onPressed: () {
                               context.pushReplacement('/payee', extra: {
                                 'name': 'Priya Patel',
-                                'upi': 'priya@noxpay',
+                                'upi': 'priya@phonepe',
                                 'color': 0xFF6C63FF,
                               });
                             },
@@ -1205,7 +1583,7 @@ class PayeeConfirmScreen extends StatelessWidget {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 9. AMOUNT SCREEN
+// 9. AMOUNT SCREEN (with Bank Selection)
 // ═════════════════════════════════════════════════════════════════
 class AmountScreen extends StatefulWidget {
   final Map<String, dynamic> payee;
@@ -1217,6 +1595,12 @@ class AmountScreen extends StatefulWidget {
 class _AmountScreenState extends State<AmountScreen> {
   String _amt = '';
   final _noteC = TextEditingController();
+  String _selectedBank = 'HDFC Bank';
+  final List<Map<String, dynamic>> _banks = [
+    {'name': 'HDFC Bank', 'masked': '•••• 4521', 'color': 0xFF004C8F},
+    {'name': 'ICICI Bank', 'masked': '•••• 8832', 'color': 0xFFF58220},
+    {'name': 'SBI Bank', 'masked': '•••• 2210', 'color': 0xFF22409A},
+  ];
 
   @override
   void dispose() {
@@ -1243,7 +1627,7 @@ class _AmountScreenState extends State<AmountScreen> {
       appBar: AppBar(title: Text('Pay ${widget.payee['name'] ?? ''}')),
       body: Column(
         children: [
-          const SizedBox(height: 30),
+          const SizedBox(height: 20),
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
@@ -1256,7 +1640,7 @@ class _AmountScreenState extends State<AmountScreen> {
             ],
           ),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 16),
+            padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 8),
             child: TextField(
               controller: _noteC,
               textAlign: TextAlign.center,
@@ -1264,6 +1648,64 @@ class _AmountScreenState extends State<AmountScreen> {
                   const InputDecoration(hintText: 'Add a note (optional)'),
             ),
           ),
+          const SizedBox(height: 8),
+
+          // Bank selector
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              decoration: BoxDecoration(
+                color: Theme.of(context).cardColor,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Colors.grey.withOpacity(0.2)),
+              ),
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<String>(
+                  value: _selectedBank,
+                  isExpanded: true,
+                  icon: const Icon(Icons.keyboard_arrow_down),
+                  items: _banks.map((b) {
+                    return DropdownMenuItem<String>(
+                      value: b['name'] as String,
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 28,
+                            height: 28,
+                            decoration: BoxDecoration(
+                              color: Color(b['color'] as int).withOpacity(0.15),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Icon(Icons.account_balance,
+                                size: 16, color: Color(b['color'] as int)),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(b['name'] as String,
+                                    style: const TextStyle(
+                                        fontSize: 13, fontWeight: FontWeight.w600)),
+                                Text(b['masked'] as String,
+                                    style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }).toList(),
+                  onChanged: (v) {
+                    if (v != null) setState(() => _selectedBank = v);
+                  },
+                ),
+              ),
+            ),
+          ),
+
           const Spacer(),
           for (var row in [
             ['1', '2', '3'],
@@ -1278,7 +1720,7 @@ class _AmountScreenState extends State<AmountScreen> {
                         onTap: () => _key(k),
                         child: SizedBox(
                           width: 70,
-                          height: 60,
+                          height: 56,
                           child: Center(
                             child: k == '<'
                                 ? const Icon(Icons.backspace_outlined)
@@ -1292,9 +1734,9 @@ class _AmountScreenState extends State<AmountScreen> {
                   .toList(),
             ),
           Padding(
-            padding: const EdgeInsets.all(20),
+            padding: const EdgeInsets.all(16),
             child: AppButton(
-              label: 'Pay Securely',
+              label: 'Pay Securely from $_selectedBank',
               onTap: () {
                 final amt = double.tryParse(_amt) ?? 0;
                 if (amt <= 0) {
@@ -1311,6 +1753,7 @@ class _AmountScreenState extends State<AmountScreen> {
                   'payee': widget.payee,
                   'amount': amt,
                   'note': _noteC.text,
+                  'bank': _selectedBank,
                 });
               },
             ),
@@ -1490,7 +1933,7 @@ class _PinScreenState extends State<PinScreen> {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 11. PROCESSING SCREEN (with Lottie + Sound)
+// 11. PROCESSING SCREEN (FULL SCREEN LOTTIE ANIMATION)
 // ═════════════════════════════════════════════════════════════════
 class ProcessingScreen extends StatefulWidget {
   final Map<String, dynamic> flow;
@@ -1514,6 +1957,7 @@ class _ProcessingScreenState extends State<ProcessingScreen> {
     final payee = widget.flow['payee'] as Map<String, dynamic>;
     final amount = widget.flow['amount'] as double;
     final note = widget.flow['note'] as String? ?? '';
+    final bank = widget.flow['bank'] as String? ?? 'HDFC Bank';
     final bal = Repo.instance.balance();
     final ok = Random().nextInt(100) < 95;
     if (ok) await Repo.instance.setBalance(bal - amount);
@@ -1524,6 +1968,7 @@ class _ProcessingScreenState extends State<ProcessingScreen> {
       'payee': payee['name'] ?? '',
       'upi': payee['upi'] ?? '',
       'note': note,
+      'bank': bank,
       'status': ok ? 'success' : 'failed',
       'createdAt': DateTime.now().toIso8601String(),
     };
@@ -1538,24 +1983,40 @@ class _ProcessingScreenState extends State<ProcessingScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+      body: SizedBox.expand(
+        child: Stack(
           children: [
-            SizedBox(
-              width: 150,
-              height: 150,
+            // Full screen Lottie
+            Positioned.fill(
               child: Lottie.asset(
                 'assets/processing.json',
-                errorBuilder: (_, __, ___) => const CircularProgressIndicator(),
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => const Center(
+                  child: CircularProgressIndicator(),
+                ),
               ),
             ),
-            const SizedBox(height: 20),
-            const Text('Processing Payment...',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
-            const SizedBox(height: 8),
-            const Text('Please wait',
-                style: TextStyle(fontSize: 13, color: Colors.grey)),
+            // Dark overlay + text
+            Positioned.fill(
+              child: Container(
+                color: Colors.black.withOpacity(0.3),
+                child: const Center(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text('Processing Payment...',
+                          style: TextStyle(
+                              fontSize: 22,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.white)),
+                      SizedBox(height: 8),
+                      Text('Please wait...',
+                          style: TextStyle(fontSize: 14, color: Colors.white70)),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           ],
         ),
       ),
@@ -1564,7 +2025,7 @@ class _ProcessingScreenState extends State<ProcessingScreen> {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 12. PHONEPE-STYLE PREMIUM RECEIPT SCREEN (with Lottie)
+// 12. PHONEPE-STYLE PREMIUM RECEIPT SCREEN (with Bank Name, Ad, View Details)
 // ═════════════════════════════════════════════════════════════════
 class PremiumResultScreen extends StatefulWidget {
   final Map<String, dynamic> flow;
@@ -1602,17 +2063,16 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
     final payeeName = (t['payee'] ?? 'Unknown').toString();
     final payeeUpi = (t['upi'] ?? '').toString();
     final amount = t['amount'] ?? 0;
+    final bank = (t['bank'] ?? 'HDFC Bank').toString();
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF7F7FA),
+      backgroundColor: ok ? const Color(0xFF1A7F37) : AppConfig.danger,
       body: SafeArea(
         child: Column(
           children: [
-            // Green Header
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
-              color: ok ? const Color(0xFF1A7F37) : AppConfig.danger,
+            // Top Bar
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               child: Row(
                 children: [
                   GestureDetector(
@@ -1645,20 +2105,36 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
               child: SingleChildScrollView(
                 child: Column(
                   children: [
-                    // Lottie Success Animation
-                    if (ok)
-                      SizedBox(
-                        height: 140,
-                        child: Lottie.asset(
-                          'assets/success.json',
-                          errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                    // Success Icon + Text (PhonePe Green style)
+                    if (ok) ...[
+                      const SizedBox(height: 20),
+                      Container(
+                        width: 70,
+                        height: 70,
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          shape: BoxShape.circle,
                         ),
+                        child: const Icon(Icons.check,
+                            color: Color(0xFF1A7F37), size: 45),
                       ),
+                      const SizedBox(height: 12),
+                      const Text('Payment Successful',
+                          style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 18,
+                              fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 4),
+                      Text(Fmt.dateLong(DateTime.now()),
+                          style: const TextStyle(
+                              color: Colors.white70, fontSize: 12)),
+                      const SizedBox(height: 20),
+                    ],
 
-                    // Paid to card
+                    // Paid to Card (White)
                     Container(
-                      margin: const EdgeInsets.all(12),
-                      padding: const EdgeInsets.all(20),
+                      margin: const EdgeInsets.symmetric(horizontal: 16),
+                      padding: const EdgeInsets.all(16),
                       decoration: BoxDecoration(
                         color: Colors.white,
                         borderRadius: BorderRadius.circular(16),
@@ -1667,23 +2143,23 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           const Text('Paid to',
-                              style: TextStyle(fontSize: 13, color: Colors.grey)),
-                          const SizedBox(height: 12),
+                              style: TextStyle(fontSize: 12, color: Colors.grey)),
+                          const SizedBox(height: 10),
                           Row(
                             children: [
                               Container(
-                                width: 50,
-                                height: 50,
+                                width: 45,
+                                height: 45,
                                 decoration: BoxDecoration(
-                                  color: const Color(0xFF5F259F).withOpacity(0.15),
+                                  color: const Color(0xFF5F259F),
                                   shape: BoxShape.circle,
                                 ),
                                 child: Center(
                                   child: Text(
                                     payeeName.isNotEmpty ? payeeName[0] : 'U',
                                     style: const TextStyle(
-                                        fontSize: 22,
-                                        color: Color(0xFF5F259F),
+                                        fontSize: 20,
+                                        color: Colors.white,
                                         fontWeight: FontWeight.bold),
                                   ),
                                 ),
@@ -1695,10 +2171,10 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
                                   children: [
                                     Text(payeeName,
                                         style: const TextStyle(
-                                            fontSize: 16, fontWeight: FontWeight.bold)),
+                                            fontSize: 15, fontWeight: FontWeight.bold)),
                                     Text(payeeUpi,
                                         style: const TextStyle(
-                                            fontSize: 12, color: Colors.grey)),
+                                            fontSize: 11, color: Colors.grey)),
                                   ],
                                 ),
                               ),
@@ -1707,116 +2183,60 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
                                       fontSize: 18, fontWeight: FontWeight.bold)),
                             ],
                           ),
-                        ],
-                      ),
-                    ),
-
-                    // Transfer Details
-                    Container(
-                      margin: const EdgeInsets.symmetric(horizontal: 12),
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      child: Column(
-                        children: [
-                          const Row(
-                            children: [
-                              Icon(Icons.receipt_long, size: 20, color: Colors.black54),
-                              SizedBox(width: 8),
-                              Expanded(
-                                child: Text('Transfer Details',
-                                    style: TextStyle(
-                                        fontSize: 14, fontWeight: FontWeight.w600)),
-                              ),
-                              Icon(Icons.expand_less, color: Colors.grey),
-                            ],
-                          ),
-                          const Divider(height: 24),
-                          _detailRow('Transaction ID',
-                              txnId.length > 20 ? txnId.substring(0, 20) : txnId,
-                              copyable: true),
-                          const SizedBox(height: 8),
-                          _detailRow('UTR', utr, copyable: true),
-                          const SizedBox(height: 8),
-                          _detailRow('Debited from', 'HDFC Bank •••• 4521'),
-                        ],
-                      ),
-                    ),
-
-                    // Actions row
-                    Container(
-                      margin: const EdgeInsets.all(12),
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceAround,
-                        children: [
-                          _receiptAction(Icons.north_east, 'Send Again',
-                              () => context.go('/app')),
-                          _receiptAction(Icons.access_time, 'View History',
-                              () => context.go('/app')),
-                          _receiptAction(Icons.call_split, 'Split Expense', () {}),
-                          _receiptAction(Icons.share, 'Share Receipt', () {
-                            Share.share(
-                                'Payment of ${Fmt.money(amount)} to $payeeName successful! UTR: $utr');
-                          }),
-                        ],
-                      ),
-                    ),
-
-                    // Support
-                    Container(
-                      margin: const EdgeInsets.symmetric(horizontal: 12),
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      child: const Row(
-                        children: [
-                          Icon(Icons.help_outline, size: 20),
-                          SizedBox(width: 12),
-                          Expanded(
-                              child: Text('Contact Support',
-                                  style: TextStyle(
-                                      fontSize: 14, fontWeight: FontWeight.w500))),
-                          Icon(Icons.chevron_right, size: 20, color: Colors.grey),
-                        ],
-                      ),
-                    ),
-
-                    // Powered by
-                    const Padding(
-                      padding: EdgeInsets.all(20),
-                      child: Column(
-                        children: [
-                          Text('Powered by',
-                              style: TextStyle(fontSize: 10, color: Colors.grey)),
-                          SizedBox(height: 4),
+                          const SizedBox(height: 12),
+                          const Divider(height: 1),
+                          const SizedBox(height: 12),
                           Row(
-                            mainAxisSize: MainAxisSize.min,
                             children: [
-                              Text('UPI',
-                                  style: TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      color: Color(0xFF5F259F),
-                                      fontSize: 14)),
-                              SizedBox(width: 6),
-                              Text('Nox Pay',
-                                  style: TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      color: Color(0xFF1A7F37),
-                                      fontSize: 14)),
+                              _chip('View Details', Icons.receipt_long, () {
+                                context.push('/view-details', extra: {
+                                  'txn': t,
+                                  'utr': utr,
+                                });
+                              }),
+                              const SizedBox(width: 8),
+                              _chip('Share Receipt', Icons.share, () {
+                                Share.share(
+                                    'Payment of ${Fmt.money(amount)} to $payeeName successful! UTR: $utr');
+                              }),
                             ],
                           ),
                         ],
                       ),
                     ),
+
+                    const SizedBox(height: 12),
+
+                    // Ad Banner (Home page wala)
+                    if (AdService.instance.adEnabled)
+                      Container(
+                        margin: const EdgeInsets.symmetric(horizontal: 16),
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            colors: [
+                              const Color(0xFFE0B0FF).withOpacity(0.9),
+                              const Color(0xFFD0A0FF).withOpacity(0.9),
+                            ],
+                          ),
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        child: Column(
+                          children: [
+                            Text(AdService.instance.adTitle,
+                                style: const TextStyle(
+                                    fontSize: 20,
+                                    fontWeight: FontWeight.w900,
+                                    color: Color(0xFF5F259F))),
+                            const SizedBox(height: 6),
+                            Text(AdService.instance.adDesc,
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                    fontSize: 13, color: Color(0xFF4A1F7F))),
+                          ],
+                        ),
+                      ),
+
                     const SizedBox(height: 20),
                   ],
                 ),
@@ -1846,25 +2266,259 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
     );
   }
 
-  Widget _detailRow(String label, String val, {bool copyable = false}) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SizedBox(
-          width: 100,
-          child: Text(label,
-              style: const TextStyle(fontSize: 12, color: Colors.grey)),
+  Widget _chip(String label, IconData icon, VoidCallback onTap) {
+    return Expanded(
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          decoration: BoxDecoration(
+            color: const Color(0xFFF5F0FF),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 16, color: const Color(0xFF5F259F)),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(label,
+                    style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xFF5F259F)),
+                    overflow: TextOverflow.ellipsis),
+              ),
+            ],
+          ),
         ),
-        Expanded(
-          child: Text(val,
-              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
+      ),
+    );
+  }
+}
+
+// ═════════════════════════════════════════════════════════════════
+// 13. VIEW DETAILS SCREEN (Dark Green Header Style)
+// ═════════════════════════════════════════════════════════════════
+class ViewDetailsScreen extends StatelessWidget {
+  final Map<String, dynamic> txn;
+  const ViewDetailsScreen({super.key, required this.txn});
+
+  @override
+  Widget build(BuildContext context) {
+    final t = txn['txn'] as Map<String, dynamic>? ?? {};
+    final utr = (txn['utr'] ?? '').toString();
+    final txnId = (t['id'] ?? '').toString();
+    final payeeName = (t['payee'] ?? 'Unknown').toString();
+    final payeeUpi = (t['upi'] ?? '').toString();
+    final amount = t['amount'] ?? 0;
+    final bank = (t['bank'] ?? 'HDFC Bank').toString();
+    final note = (t['note'] ?? '').toString();
+
+    return Scaffold(
+      backgroundColor: const Color(0xFF1A1A1A),
+      body: SafeArea(
+        child: Column(
+          children: [
+            // Green Header
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+              color: const Color(0xFF1A7F37),
+              child: Row(
+                children: [
+                  GestureDetector(
+                    onTap: () => context.pop(),
+                    child: const Icon(Icons.arrow_back, color: Colors.white),
+                  ),
+                  const SizedBox(width: 12),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('Transaction Successful',
+                          style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600)),
+                      Text(Fmt.dateLong(DateTime.now()),
+                          style: const TextStyle(
+                              color: Colors.white70, fontSize: 11)),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Paid to',
+                        style: TextStyle(color: Colors.white70, fontSize: 12)),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Container(
+                          width: 45,
+                          height: 45,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF5F259F),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Center(
+                            child: Text(
+                              payeeName.isNotEmpty ? payeeName[0] : 'U',
+                              style: const TextStyle(
+                                  fontSize: 20,
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(payeeName,
+                                  style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.bold)),
+                              Text(payeeUpi,
+                                  style: const TextStyle(
+                                      color: Colors.white60, fontSize: 12)),
+                            ],
+                          ),
+                        ),
+                        Text(Fmt.money(amount),
+                            style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 18,
+                                fontWeight: FontWeight.bold)),
+                      ],
+                    ),
+                    const SizedBox(height: 20),
+                    const Divider(color: Colors.white24),
+                    const SizedBox(height: 12),
+
+                    // Transfer details
+                    const Row(
+                      children: [
+                        Icon(Icons.receipt_long, size: 18, color: Colors.white70),
+                        SizedBox(width: 8),
+                        Text('Transfer Details',
+                            style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600)),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    _detailRow('Transaction ID', txnId),
+                    _detailRow('UTR', utr),
+                    _detailRow('Bank', bank),
+                    if (note.isNotEmpty) _detailRow('Note', note),
+                    _detailRow('Status', t['status'] == 'failed' ? 'Failed' : 'Success'),
+
+                    const SizedBox(height: 24),
+                    const Divider(color: Colors.white24),
+                    const SizedBox(height: 16),
+
+                    // Actions
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceAround,
+                      children: [
+                        _action(Icons.north_east, 'Send Again', () => context.go('/app')),
+                        _action(Icons.history, 'View History', () => context.go('/app')),
+                        _action(Icons.call_split, 'Split Expense', () {}),
+                        _action(Icons.share, 'Share Receipt', () {
+                          Share.share('Payment of ${Fmt.money(amount)} to $payeeName | UTR: $utr');
+                        }),
+                      ],
+                    ),
+                    const SizedBox(height: 24),
+
+                    // Support card
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withOpacity(0.05),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Row(
+                        children: [
+                          Icon(Icons.help_outline, color: Colors.white70, size: 20),
+                          SizedBox(width: 12),
+                          Expanded(
+                              child: Text('Contact Support',
+                                  style: TextStyle(color: Colors.white))),
+                          Icon(Icons.chevron_right, color: Colors.white54),
+                        ],
+                      ),
+                    ),
+
+                    const SizedBox(height: 24),
+                    Center(
+                      child: Column(
+                        children: [
+                          const Text('Powered by',
+                              style: TextStyle(fontSize: 10, color: Colors.white54)),
+                          const SizedBox(height: 4),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Text('UPI',
+                                  style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: Color(0xFF8B3DFF),
+                                      fontSize: 14)),
+                              const SizedBox(width: 6),
+                              Text(bank,
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.white,
+                                      fontSize: 14)),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
         ),
-        if (copyable) const Icon(Icons.copy, size: 14, color: Colors.grey),
-      ],
+      ),
     );
   }
 
-  Widget _receiptAction(IconData icon, String label, VoidCallback onTap) {
+  Widget _detailRow(String label, String val) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+              width: 110,
+              child: Text(label,
+                  style: const TextStyle(fontSize: 12, color: Colors.white60))),
+          Expanded(
+            child: Text(val,
+                style: const TextStyle(
+                    fontSize: 13,
+                    color: Colors.white,
+                    fontWeight: FontWeight.w500)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _action(IconData icon, String label, VoidCallback onTap) {
     return GestureDetector(
       onTap: onTap,
       child: Column(
@@ -1873,13 +2527,14 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
             width: 48,
             height: 48,
             decoration: BoxDecoration(
-              color: const Color(0xFF5F259F).withOpacity(0.1),
+              color: const Color(0xFF5F259F).withOpacity(0.3),
               shape: BoxShape.circle,
             ),
-            child: Icon(icon, color: const Color(0xFF5F259F), size: 22),
+            child: Icon(icon, color: Colors.white, size: 22),
           ),
           const SizedBox(height: 6),
-          Text(label, style: const TextStyle(fontSize: 10)),
+          Text(label,
+              style: const TextStyle(fontSize: 10, color: Colors.white70)),
         ],
       ),
     );
@@ -1887,7 +2542,7 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 13. CHECK BALANCE SCREEN (PhonePe Dark Theme + Amount Reveal)
+// 14. CHECK BALANCE SCREEN (PIN → Full Screen Lottie → 3 Banks → Amount)
 // ═════════════════════════════════════════════════════════════════
 class CheckBalanceScreen extends StatefulWidget {
   const CheckBalanceScreen({super.key});
@@ -1895,28 +2550,199 @@ class CheckBalanceScreen extends StatefulWidget {
   State<CheckBalanceScreen> createState() => _CheckBalanceScreenState();
 }
 
-class _CheckBalanceScreenState extends State<CheckBalanceScreen>
-    with SingleTickerProviderStateMixin {
+class _CheckBalanceScreenState extends State<CheckBalanceScreen> {
+  int _step = 0; // 0 = PIN, 1 = Loading, 2 = Banks + Balance
+  String _pin = '';
+  String? _err;
+  String _selectedBank = 'HDFC Bank';
   bool _revealed = false;
-  late AnimationController _ctrl;
+  final List<Map<String, dynamic>> _banks = [
+    {'name': 'HDFC Bank', 'masked': '•••• 4521', 'color': 0xFF004C8F},
+    {'name': 'ICICI Bank', 'masked': '•••• 8832', 'color': 0xFFF58220},
+    {'name': 'SBI Bank', 'masked': '•••• 2210', 'color': 0xFF22409A},
+  ];
 
   @override
   void initState() {
     super.initState();
-    _ctrl = AnimationController(
-        vsync: this, duration: const Duration(milliseconds: 800))
-      ..forward();
+    _init();
   }
 
-  @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
+  Future<void> _init() async {
+    final hasPin = await SecurityService.instance.hasPin();
+    if (!hasPin) {
+      // No PIN set yet — user can create PIN first
+      setState(() => _step = -1);
+    }
+  }
+
+  void _key(String v) {
+    Feedback.tap();
+    if (_pin.length >= 4) return;
+    setState(() {
+      _err = null;
+      _pin += v;
+    });
+    if (_pin.length == 4) {
+      Timer(const Duration(milliseconds: 200), _verifyPin);
+    }
+  }
+
+  void _del() {
+    Feedback.tap();
+    if (_pin.isNotEmpty) {
+      setState(() => _pin = _pin.substring(0, _pin.length - 1));
+    }
+  }
+
+  Future<void> _verifyPin() async {
+    final has = await SecurityService.instance.hasPin();
+    if (!has) {
+      // Create PIN flow
+      setState(() {
+        _err = 'No PIN set. Go to settings to create PIN.';
+        _pin = '';
+      });
+      return;
+    }
+    final ok = await SecurityService.instance.verifyPin(_pin);
+    if (ok) {
+      Feedback.success();
+      SoundService.play('soun.mp3');
+      setState(() => _step = 1);
+      await Future.delayed(const Duration(seconds: 2));
+      if (mounted) setState(() => _step = 2);
+    } else {
+      Feedback.error();
+      setState(() {
+        _pin = '';
+        _err = 'Incorrect PIN. Try again.';
+      });
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final bal = Repo.instance.balance();
+    if (_step == 0) {
+      return _buildPinStep();
+    }
+    if (_step == 1) {
+      return _buildLoadingStep();
+    }
+    return _buildBanksStep();
+  }
+
+  Widget _buildPinStep() {
+    return Scaffold(
+      backgroundColor: const Color(0xFF0F0F1A),
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF0F0F1A),
+        foregroundColor: Colors.white,
+        title: const Text('Enter PIN'),
+      ),
+      body: Column(
+        children: [
+          const Spacer(),
+          const Text('Enter your 4-digit PIN',
+              style: TextStyle(color: Colors.white70, fontSize: 14)),
+          const SizedBox(height: 20),
+          if (_err != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 16),
+              child: Text(_err!, style: const TextStyle(color: Colors.red)),
+            ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: List.generate(
+              4,
+              (i) => Container(
+                margin: const EdgeInsets.symmetric(horizontal: 10),
+                width: 20,
+                height: 20,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: i < _pin.length ? Colors.white : Colors.transparent,
+                  border: Border.all(color: Colors.white, width: 2),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 60),
+          for (var row in [
+            ['1', '2', '3'],
+            ['4', '5', '6'],
+            ['7', '8', '9'],
+            ['', '0', '<'],
+          ])
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: row.map((k) {
+                if (k.isEmpty) return const SizedBox(width: 70, height: 60);
+                return InkWell(
+                  onTap: () => k == '<' ? _del() : _key(k),
+                  child: SizedBox(
+                    width: 70,
+                    height: 60,
+                    child: Center(
+                      child: k == '<'
+                          ? const Icon(Icons.backspace_outlined, color: Colors.white)
+                          : Text(k,
+                              style: const TextStyle(
+                                  fontSize: 28,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.white)),
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLoadingStep() {
+    return Scaffold(
+      backgroundColor: const Color(0xFF0F0F1A),
+      body: SizedBox.expand(
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: Lottie.asset(
+                'assets/green_success_loader.json',
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => const Center(
+                  child: CircularProgressIndicator(color: Colors.white),
+                ),
+              ),
+            ),
+            Positioned.fill(
+              child: Container(
+                color: Colors.black.withOpacity(0.3),
+                child: const Center(
+                  child: Text('Fetching Bank Balance...',
+                      style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w600)),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBanksStep() {
+    final totalBal = Repo.instance.balance();
+    // Split balance across banks (mock)
+    final bankBalances = {
+      'HDFC Bank': totalBal,
+      'ICICI Bank': 15000.0,
+      'SBI Bank': 8500.0,
+    };
+    final selectedBal = bankBalances[_selectedBank] ?? 0.0;
 
     return Scaffold(
       backgroundColor: const Color(0xFF0F0F1A),
@@ -1925,29 +2751,109 @@ class _CheckBalanceScreenState extends State<CheckBalanceScreen>
           children: [
             Expanded(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.all(24),
+                padding: const EdgeInsets.all(20),
                 child: Column(
                   children: [
-                    const SizedBox(height: 40),
-                    ScaleTransition(
-                      scale: CurvedAnimation(parent: _ctrl, curve: Curves.elasticOut),
-                      child: Container(
-                        width: 90,
-                        height: 90,
-                        decoration: const BoxDecoration(
-                          color: Color(0xFF1EA958),
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(Icons.check, color: Colors.white, size: 50),
+                    const SizedBox(height: 20),
+                    Container(
+                      width: 80,
+                      height: 80,
+                      decoration: const BoxDecoration(
+                        color: Color(0xFF1EA958),
+                        shape: BoxShape.circle,
                       ),
+                      child: const Icon(Icons.check, color: Colors.white, size: 45),
                     ),
-                    const SizedBox(height: 24),
+                    const SizedBox(height: 20),
                     const Text('Bank balance fetched successfully',
                         style: TextStyle(
                             fontSize: 16,
                             fontWeight: FontWeight.w600,
                             color: Colors.white)),
-                    const SizedBox(height: 40),
+                    const SizedBox(height: 24),
+
+                    // Bank selector (3 banks)
+                    Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF1C1C2E),
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Column(
+                        children: [
+                          const Text('Select Bank',
+                              style: TextStyle(
+                                  fontSize: 12, color: Colors.white60)),
+                          const SizedBox(height: 12),
+                          ..._banks.map((b) {
+                            final sel = _selectedBank == b['name'];
+                            return GestureDetector(
+                              onTap: () {
+                                Feedback.tap();
+                                setState(() {
+                                  _selectedBank = b['name'] as String;
+                                  _revealed = false;
+                                });
+                              },
+                              child: Container(
+                                margin: const EdgeInsets.only(bottom: 8),
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: sel
+                                      ? const Color(0xFF5F259F).withOpacity(0.2)
+                                      : Colors.white.withOpacity(0.03),
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                    color: sel
+                                        ? const Color(0xFF5F259F)
+                                        : Colors.white12,
+                                    width: sel ? 2 : 1,
+                                  ),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Container(
+                                      width: 36,
+                                      height: 36,
+                                      decoration: BoxDecoration(
+                                        color: Color(b['color'] as int).withOpacity(0.2),
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Icon(Icons.account_balance,
+                                          size: 18, color: Color(b['color'] as int)),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(b['name'] as String,
+                                              style: const TextStyle(
+                                                  color: Colors.white,
+                                                  fontSize: 14,
+                                                  fontWeight: FontWeight.w600)),
+                                          Text(b['masked'] as String,
+                                              style: const TextStyle(
+                                                  color: Colors.white54,
+                                                  fontSize: 11)),
+                                        ],
+                                      ),
+                                    ),
+                                    if (sel)
+                                      const Icon(Icons.check_circle,
+                                          color: Color(0xFF5F259F), size: 22),
+                                  ],
+                                ),
+                              ),
+                            );
+                          }),
+                        ],
+                      ),
+                    ),
+
+                    const SizedBox(height: 24),
+
+                    // Amount display for selected bank
                     Container(
                       padding: const EdgeInsets.all(20),
                       decoration: BoxDecoration(
@@ -1956,50 +2862,33 @@ class _CheckBalanceScreenState extends State<CheckBalanceScreen>
                       ),
                       child: Column(
                         children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Container(
-                                width: 32,
-                                height: 32,
-                                decoration: BoxDecoration(
-                                  color: Colors.white,
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: const Icon(Icons.account_balance,
-                                    size: 18, color: Color(0xFF5F259F)),
-                              ),
-                              const SizedBox(width: 10),
-                              const Text('HDFC Bank - 4521',
-                                  style: TextStyle(
-                                      fontWeight: FontWeight.w500,
-                                      color: Colors.white)),
-                            ],
-                          ),
-                          const SizedBox(height: 16),
-                          const Text('Available Balance',
-                              style: TextStyle(
+                          Text('$_selectedBank — Available Balance',
+                              style: const TextStyle(
                                   fontSize: 12, color: Colors.white60)),
                           const SizedBox(height: 8),
-                          Text(_revealed ? Fmt.money(bal) : '₹ ••••••••',
+                          GestureDetector(
+                            onTap: () {
+                              Feedback.tap();
+                              setState(() => _revealed = !_revealed);
+                            },
+                            child: Text(
+                              _revealed ? Fmt.money(selectedBal) : '₹ ••••••••',
                               style: const TextStyle(
                                   fontSize: 32,
                                   fontWeight: FontWeight.w800,
-                                  color: Colors.white)),
-                          const SizedBox(height: 12),
-                          if (!_revealed)
-                            TextButton(
-                              onPressed: () {
-                                Feedback.tap();
-                                setState(() => _revealed = true);
-                              },
-                              child: const Text('Tap to Reveal Balance',
-                                  style: TextStyle(color: Color(0xFF8B3DFF))),
+                                  color: Colors.white),
                             ),
+                          ),
+                          const SizedBox(height: 8),
+                          if (!_revealed)
+                            const Text('Tap amount to reveal',
+                                style: TextStyle(
+                                    color: Colors.white54, fontSize: 11)),
                         ],
                       ),
                     ),
-                    const SizedBox(height: 40),
+
+                    const SizedBox(height: 24),
                     const Align(
                       alignment: Alignment.centerLeft,
                       child: Text('Sponsored Links',
@@ -2008,7 +2897,7 @@ class _CheckBalanceScreenState extends State<CheckBalanceScreen>
                               fontWeight: FontWeight.w600,
                               color: Colors.white)),
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 12),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceAround,
                       children: [
@@ -2017,27 +2906,6 @@ class _CheckBalanceScreenState extends State<CheckBalanceScreen>
                         _sponsored('Shopsy', Icons.shopping_bag, Colors.purple),
                         _sponsored('A23 Rummy', Icons.style, Colors.brown),
                       ],
-                    ),
-                    const SizedBox(height: 24),
-                    Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF1C1C2E),
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      child: const Row(
-                        children: [
-                          Icon(Icons.trending_up, color: Colors.green),
-                          SizedBox(width: 12),
-                          Expanded(
-                            child: Text(
-                                'Grow your money with Best SIP Funds. Start with just Rs. 100.',
-                                style: TextStyle(
-                                    color: Colors.white70, fontSize: 12)),
-                          ),
-                          Icon(Icons.chevron_right, color: Colors.white54),
-                        ],
-                      ),
                     ),
                   ],
                 ),
@@ -2083,7 +2951,7 @@ class _CheckBalanceScreenState extends State<CheckBalanceScreen>
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 14. HISTORY SCREEN
+// 15. HISTORY SCREEN (with Bank Name)
 // ═════════════════════════════════════════════════════════════════
 class HistoryScreen extends ConsumerWidget {
   const HistoryScreen({super.key});
@@ -2138,82 +3006,92 @@ class HistoryScreen extends ConsumerWidget {
                       itemBuilder: (_, i) {
                         final t = txns[i];
                         final failed = t['status'] == 'failed';
-                        return Container(
-                          margin: const EdgeInsets.only(bottom: 10),
-                          padding: const EdgeInsets.all(14),
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Row(
-                            children: [
-                              Container(
-                                width: 44,
-                                height: 44,
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFF5F259F).withOpacity(0.1),
-                                  shape: BoxShape.circle,
+                        final bank = (t['bank'] ?? 'HDFC Bank').toString();
+                        return GestureDetector(
+                          onTap: () => context.push('/view-details', extra: {
+                            'txn': t,
+                            'utr': 'UTR${t['id'].hashCode.abs() % 1000000000}',
+                          }),
+                          child: Container(
+                            margin: const EdgeInsets.only(bottom: 10),
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 44,
+                                  height: 44,
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF5F259F).withOpacity(0.1),
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: const Icon(Icons.north_east,
+                                      color: Color(0xFF5F259F), size: 22),
                                 ),
-                                child: const Icon(Icons.north_east,
-                                    color: Color(0xFF5F259F), size: 22),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text('Paid to\n${t['payee'] ?? ''}',
-                                        style: const TextStyle(
-                                            fontSize: 14,
-                                            fontWeight: FontWeight.w600)),
-                                    const SizedBox(height: 4),
-                                    Text(
-                                        Fmt.relativeDate(
-                                            DateTime.parse(t['createdAt'])),
-                                        style: const TextStyle(
-                                            fontSize: 11, color: Colors.grey)),
-                                  ],
-                                ),
-                              ),
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.end,
-                                children: [
-                                  Text(Fmt.money(t['amount']),
-                                      style: const TextStyle(
-                                          fontSize: 16,
-                                          fontWeight: FontWeight.bold)),
-                                  const SizedBox(height: 4),
-                                  Row(
-                                    mainAxisSize: MainAxisSize.min,
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
-                                      Text(failed ? 'Failed' : 'Debited from',
-                                          style: TextStyle(
-                                              fontSize: 10,
-                                              color: failed
-                                                  ? AppConfig.danger
-                                                  : Colors.grey)),
-                                      if (!failed) ...[
-                                        const SizedBox(width: 4),
-                                        Container(
-                                          width: 14,
-                                          height: 14,
-                                          decoration: BoxDecoration(
-                                            color: const Color(0xFF5F259F)
-                                                .withOpacity(0.15),
-                                            borderRadius:
-                                                BorderRadius.circular(3),
-                                          ),
-                                          child: const Icon(
-                                              Icons.account_balance,
-                                              size: 8,
-                                              color: Color(0xFF5F259F)),
-                                        ),
-                                      ],
+                                      Text('Paid to\n${t['payee'] ?? ''}',
+                                          style: const TextStyle(
+                                              fontSize: 14,
+                                              fontWeight: FontWeight.w600)),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                          Fmt.relativeDate(
+                                              DateTime.parse(t['createdAt'])),
+                                          style: const TextStyle(
+                                              fontSize: 11, color: Colors.grey)),
                                     ],
                                   ),
-                                ],
-                              ),
-                            ],
+                                ),
+                                Column(
+                                  crossAxisAlignment: CrossAxisAlignment.end,
+                                  children: [
+                                    Text(Fmt.money(t['amount']),
+                                        style: const TextStyle(
+                                            fontSize: 16,
+                                            fontWeight: FontWeight.bold)),
+                                    const SizedBox(height: 4),
+                                    Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(failed ? 'Failed' : 'Debited from',
+                                            style: TextStyle(
+                                                fontSize: 10,
+                                                color: failed
+                                                    ? AppConfig.danger
+                                                    : Colors.grey)),
+                                        if (!failed) ...[
+                                          const SizedBox(width: 4),
+                                          Container(
+                                            width: 14,
+                                            height: 14,
+                                            decoration: BoxDecoration(
+                                              color: const Color(0xFF5F259F)
+                                                  .withOpacity(0.15),
+                                              borderRadius:
+                                                  BorderRadius.circular(3),
+                                            ),
+                                            child: const Icon(
+                                                Icons.account_balance,
+                                                size: 8,
+                                                color: Color(0xFF5F259F)),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                    Text(bank,
+                                        style: const TextStyle(
+                                            fontSize: 9, color: Colors.grey)),
+                                  ],
+                                ),
+                              ],
+                            ),
                           ),
                         );
                       },
@@ -2253,7 +3131,498 @@ class HistoryScreen extends ConsumerWidget {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 15. RECEIVE SCREEN
+// 16. MOBILE NUMBERS SCREEN (Search + History + Chat)
+// ═════════════════════════════════════════════════════════════════
+class MobileNumbersScreen extends ConsumerStatefulWidget {
+  const MobileNumbersScreen({super.key});
+  @override
+  ConsumerState<MobileNumbersScreen> createState() => _MobileNumbersScreenState();
+}
+
+class _MobileNumbersScreenState extends ConsumerState<MobileNumbersScreen> {
+  final _searchC = TextEditingController();
+  String _query = '';
+
+  @override
+  void dispose() {
+    _searchC.dispose();
+    super.dispose();
+  }
+
+  // Mock directory — real app me Firebase se aayega
+  final List<Map<String, dynamic>> _directory = [
+    {'phone': '9876543210', 'name': 'Aarav Sharma', 'upi': 'aarav@phonepe'},
+    {'phone': '9820011111', 'name': 'Priya Patel', 'upi': 'priya@phonepe'},
+    {'phone': '9820022222', 'name': 'Rohit Verma', 'upi': 'rohit@phonepe'},
+    {'phone': '9820033333', 'name': 'Ananya Iyer', 'upi': 'ananya@phonepe'},
+    {'phone': '9820044444', 'name': 'Kabir Singh', 'upi': 'kabir@phonepe'},
+    {'phone': '9820055555', 'name': 'Neha Gupta', 'upi': 'neha@phonepe'},
+    {'phone': '9820066666', 'name': 'Arjun Reddy', 'upi': 'arjun@phonepe'},
+    {'phone': '9820077777', 'name': 'Sneha Rao', 'upi': 'sneha@phonepe'},
+    {'phone': '9820088888', 'name': 'Vikram Mehta', 'upi': 'vikram@phonepe'},
+    {'phone': '9820099999', 'name': 'Divya Nair', 'upi': 'divya@phonepe'},
+  ];
+
+  List<Map<String, dynamic>> get _filtered {
+    if (_query.isEmpty) return _directory;
+    final q = _query.toLowerCase();
+    return _directory
+        .where((d) =>
+            (d['name'] ?? '').toString().toLowerCase().contains(q) ||
+            (d['phone'] ?? '').toString().contains(q))
+        .toList();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final txns = ref.watch(txnsP);
+    return Scaffold(
+      backgroundColor: const Color(0xFFF7F7FA),
+      appBar: AppBar(
+        title: const Text('Mobile Numbers'),
+        backgroundColor: const Color(0xFF5F259F),
+        foregroundColor: Colors.white,
+      ),
+      body: Column(
+        children: [
+          // Search bar
+          Container(
+            padding: const EdgeInsets.all(12),
+            color: Colors.white,
+            child: TextField(
+              controller: _searchC,
+              keyboardType: TextInputType.text,
+              decoration: InputDecoration(
+                hintText: 'Search name or number...',
+                prefixIcon: const Icon(Icons.search),
+                suffixIcon: _query.isNotEmpty
+                    ? IconButton(
+                        icon: const Icon(Icons.clear),
+                        onPressed: () {
+                          _searchC.clear();
+                          setState(() => _query = '');
+                        },
+                      )
+                    : null,
+              ),
+              onChanged: (v) => setState(() => _query = v),
+            ),
+          ),
+
+          Expanded(
+            child: _query.isEmpty
+                ? _buildDefaultView(txns)
+                : _buildSearchResults(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDefaultView(List<Map<String, dynamic>> txns) {
+    return ListView(
+      padding: const EdgeInsets.all(12),
+      children: [
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          child: Text('Recent Numbers',
+              style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
+        ),
+        ..._directory.take(5).map((d) => _numberTile(d)),
+        const SizedBox(height: 16),
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          child: Text('Recent Transactions',
+              style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
+        ),
+        ...txns.take(3).map((t) {
+          return ListTile(
+            leading: CircleAvatar(
+              backgroundColor: const Color(0xFF5F259F).withOpacity(0.15),
+              child: const Icon(Icons.receipt_long,
+                  color: Color(0xFF5F259F), size: 20),
+            ),
+            title: Text(t['payee'] ?? ''),
+            subtitle: Text('${t['upi'] ?? ''} • ${Fmt.relativeDate(DateTime.parse(t['createdAt']))}'),
+            trailing: Text(Fmt.money(t['amount']),
+                style: const TextStyle(fontWeight: FontWeight.bold)),
+          );
+        }),
+      ],
+    );
+  }
+
+  Widget _buildSearchResults() {
+    final results = _filtered;
+    if (results.isEmpty) {
+      return const Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.search_off, size: 60, color: Colors.grey),
+            SizedBox(height: 12),
+            Text('No results found', style: TextStyle(color: Colors.grey)),
+          ],
+        ),
+      );
+    }
+    return ListView.builder(
+      padding: const EdgeInsets.all(12),
+      itemCount: results.length,
+      itemBuilder: (_, i) => _numberTile(results[i]),
+    );
+  }
+
+  Widget _numberTile(Map<String, dynamic> d) {
+    final color = const Color(0xFF5F259F);
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      child: ListTile(
+        leading: CircleAvatar(
+          backgroundColor: color.withOpacity(0.15),
+          child: Text(
+            (d['name'] ?? 'U').toString()[0],
+            style: TextStyle(color: color, fontWeight: FontWeight.bold),
+          ),
+        ),
+        title: Text(d['name'] ?? '',
+            style: const TextStyle(fontWeight: FontWeight.w600)),
+        subtitle: Text('+91 ${d['phone']}'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () {
+          Feedback.tap();
+          context.push('/chat/${d['phone']}', extra: d);
+        },
+      ),
+    );
+  }
+}
+
+// ═════════════════════════════════════════════════════════════════
+// 17. CHAT SCREEN (Payment entry + Amount + PIN)
+// ═════════════════════════════════════════════════════════════════
+class ChatScreen extends ConsumerStatefulWidget {
+  final String phone;
+  const ChatScreen({super.key, required this.phone});
+  @override
+  ConsumerState<ChatScreen> createState() => _ChatScreenState();
+}
+
+class _ChatScreenState extends ConsumerState<ChatScreen> {
+  final _msgC = TextEditingController();
+  String _contactName = '';
+  String _contactUpi = '';
+  final List<Map<String, dynamic>> _messages = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadContact();
+  }
+
+  void _loadContact() {
+    final user = Repo.instance.profile();
+    final contacts = Repo.instance.contacts();
+    // Find by phone
+    String name = 'Unknown';
+    String upi = '${widget.phone}@phonepe';
+    for (final c in contacts) {
+      if (c['phone'] == widget.phone) {
+        name = c['name'] ?? name;
+        upi = c['upi'] ?? upi;
+        break;
+      }
+    }
+    if (widget.phone == user['phone']) {
+      name = user['name'] ?? name;
+      upi = user['upi'] ?? upi;
+    }
+    setState(() {
+      _contactName = name;
+      _contactUpi = upi;
+    });
+    // Load past transactions for this contact
+    final txns = Repo.instance.allTxns();
+    for (final t in txns) {
+      if (t['upi'] == upi) {
+        _messages.add({
+          'from': 'me',
+          'text': 'Paid ${Fmt.money(t['amount'])}',
+          'time': t['createdAt'],
+          'amount': t['amount'],
+        });
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _msgC.dispose();
+    super.dispose();
+  }
+
+  void _editName() {
+    final c = TextEditingController(text: _contactName);
+    showDialog(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('Edit Name'),
+        content: TextField(
+          controller: c,
+          decoration: const InputDecoration(hintText: 'Enter name'),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () {
+              final n = c.text.trim();
+              if (n.isNotEmpty) {
+                setState(() => _contactName = n);
+                // Save to contacts
+                final contacts = Repo.instance.contacts();
+                bool found = false;
+                for (final contact in contacts) {
+                  if (contact['phone'] == widget.phone) {
+                    contact['name'] = n;
+                    found = true;
+                  }
+                }
+                if (!found) {
+                  Hive.box('contacts').put('c_${widget.phone}', {
+                    'id': 'c_${widget.phone}',
+                    'name': n,
+                    'phone': widget.phone,
+                    'upi': _contactUpi,
+                    'color': 0xFF5F259F,
+                  });
+                }
+              }
+              Navigator.pop(context);
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _sendMessage() {
+    final text = _msgC.text.trim();
+    if (text.isEmpty) return;
+    setState(() {
+      _messages.add({
+        'from': 'me',
+        'text': text,
+        'time': DateTime.now().toIso8601String(),
+      });
+    });
+    _msgC.clear();
+  }
+
+  void _payNow() {
+    context.push('/amount', extra: {
+      'name': _contactName,
+      'upi': _contactUpi,
+      'color': 0xFF5F259F,
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFFF7F7FA),
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF5F259F),
+        foregroundColor: Colors.white,
+        title: Row(
+          children: [
+            CircleAvatar(
+              radius: 18,
+              backgroundColor: Colors.white.withOpacity(0.2),
+              child: Text(_contactName.isNotEmpty ? _contactName[0] : '?',
+                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(_contactName,
+                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                  Text('+91 ${widget.phone}',
+                      style: const TextStyle(fontSize: 11, color: Colors.white70)),
+                ],
+              ),
+            ),
+            IconButton(
+              icon: const Icon(Icons.edit, color: Colors.white, size: 20),
+              onPressed: _editName,
+            ),
+          ],
+        ),
+      ),
+      body: Column(
+        children: [
+          // Pay Now banner
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.all(12),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                  colors: [Color(0xFF5F259F), Color(0xFF8B3DFF)]),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Row(
+              children: [
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Pay to $_contactName',
+                          style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+                      Text('Quick payment via UPI',
+                          style: TextStyle(color: Colors.white70, fontSize: 11)),
+                    ],
+                  ),
+                ),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.white,
+                    foregroundColor: const Color(0xFF5F259F),
+                  ),
+                  onPressed: _payNow,
+                  child: const Text('Pay Now'),
+                ),
+              ],
+            ),
+          ),
+
+          // Chat messages
+          Expanded(
+            child: _messages.isEmpty
+                ? const Center(
+                    child: Text('No messages yet',
+                        style: TextStyle(color: Colors.grey)),
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.all(12),
+                    itemCount: _messages.length,
+                    itemBuilder: (_, i) {
+                      final m = _messages[i];
+                      final isMe = m['from'] == 'me';
+                      return Align(
+                        alignment:
+                            isMe ? Alignment.centerRight : Alignment.centerLeft,
+                        child: Container(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 10),
+                          constraints: BoxConstraints(
+                              maxWidth: MediaQuery.of(context).size.width * 0.7),
+                          decoration: BoxDecoration(
+                            color: isMe
+                                ? const Color(0xFF5F259F)
+                                : Colors.white,
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(m['text'] ?? '',
+                                  style: TextStyle(
+                                      color: isMe ? Colors.white : Colors.black87,
+                                      fontSize: 14)),
+                              const SizedBox(height: 4),
+                              Text(
+                                Fmt.relativeDate(DateTime.parse(m['time'])),
+                                style: TextStyle(
+                                    fontSize: 10,
+                                    color: isMe ? Colors.white70 : Colors.grey),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+
+          // Input bar
+          Container(
+            padding: const EdgeInsets.all(8),
+            color: Colors.white,
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _msgC,
+                    decoration: InputDecoration(
+                      hintText: 'Type message...',
+                      border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(24),
+                          borderSide: BorderSide.none),
+                      filled: true,
+                      fillColor: const Color(0xFFF1F5F9),
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 10),
+                    ),
+                    onSubmitted: (_) => _sendMessage(),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton(
+                  onPressed: _sendMessage,
+                  icon: const Icon(Icons.send, color: Color(0xFF5F259F)),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ═════════════════════════════════════════════════════════════════
+// SHARED NAME EDIT HELPER (pencil icon everywhere)
+// ═════════════════════════════════════════════════════════════════
+Future<void> showEditNameDialog(
+  BuildContext context,
+  String currentName,
+  Future<void> Function(String) onSave,
+) async {
+  final c = TextEditingController(text: currentName);
+  final result = await showDialog<String>(
+    context: context,
+    builder: (_) => AlertDialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      title: const Text('Edit Name'),
+      content: TextField(
+        controller: c,
+        autofocus: true,
+        decoration: const InputDecoration(hintText: 'Enter name'),
+      ),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel')),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, c.text.trim()),
+          child: const Text('Save'),
+        ),
+      ],
+    ),
+  );
+  if (result != null && result.isNotEmpty) {
+    await onSave(result);
+  }
+}
+
+// ═════════════════════════════════════════════════════════════════
+// 18. RECEIVE SCREEN
 // ═════════════════════════════════════════════════════════════════
 class ReceiveScreen extends StatelessWidget {
   const ReceiveScreen({super.key});
@@ -2261,7 +3630,7 @@ class ReceiveScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final user = Repo.instance.profile();
-    final upi = user['upi'] ?? 'user@noxpay';
+    final upi = user['upi'] ?? 'user@phonepe';
     return Scaffold(
       appBar: AppBar(title: const Text('Receive Money')),
       body: Padding(
@@ -2290,7 +3659,7 @@ class ReceiveScreen extends StatelessWidget {
             AppButton(
               label: 'Share UPI ID',
               icon: Icons.share,
-              onTap: () => Share.share('Pay me on Nox Pay: $upi'),
+              onTap: () => Share.share('Pay me on ${AppConfig.appName}: $upi'),
             ),
           ],
         ),
@@ -2300,7 +3669,7 @@ class ReceiveScreen extends StatelessWidget {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 16. REWARDS SCREEN
+// 19. REWARDS SCREEN
 // ═════════════════════════════════════════════════════════════════
 class RewardsScreen extends StatefulWidget {
   const RewardsScreen({super.key});
@@ -2381,7 +3750,7 @@ class _RewardsScreenState extends State<RewardsScreen> {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 17. SETTINGS SCREEN
+// 20. SETTINGS SCREEN (with Pencil Edit + Admin Panel)
 // ═════════════════════════════════════════════════════════════════
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
@@ -2390,17 +3759,53 @@ class SettingsScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final mode = ref.watch(themeModeP);
     final user = Repo.instance.profile();
+    final uniqueId = ref.watch(uniqueIdP);
+
     return Scaffold(
       appBar: AppBar(title: const Text('Settings')),
       body: ListView(
         children: [
           ListTile(
             leading: const CircleAvatar(child: Icon(Icons.person)),
-            title: Text(user['name'] ?? ''),
+            title: Row(
+              children: [
+                Expanded(
+                  child: Text(user['name'] ?? '',
+                      style: const TextStyle(fontWeight: FontWeight.bold)),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.edit, size: 18, color: Color(0xFF5F259F)),
+                  onPressed: () async {
+                    await showEditNameDialog(context, user['name'] ?? '', (v) async {
+                      await Repo.instance.updateProfile({'name': v});
+                      (context as Element).markNeedsBuild();
+                    });
+                  },
+                ),
+              ],
+            ),
             subtitle: Text(user['upi'] ?? ''),
             trailing: const DemoBadge(),
           ),
           const Divider(),
+
+          // Unique ID (admin panel ke liye)
+          ListTile(
+            leading: const Icon(Icons.fingerprint, color: Color(0xFF5F259F)),
+            title: const Text('Device Unique ID'),
+            subtitle: Text(uniqueId,
+                style: const TextStyle(fontSize: 11, fontFamily: 'monospace')),
+            trailing: IconButton(
+              icon: const Icon(Icons.copy, size: 18),
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: uniqueId));
+                ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('ID copied')));
+              },
+            ),
+          ),
+          const Divider(),
+
           SwitchListTile(
             secondary: const Icon(Icons.dark_mode),
             title: const Text('Dark Mode'),
@@ -2421,6 +3826,17 @@ class SettingsScreen extends ConsumerWidget {
             },
           ),
           const Divider(),
+
+          // Admin Panel (hidden access — long press)
+          ListTile(
+            leading: const Icon(Icons.admin_panel_settings, color: Colors.orange),
+            title: const Text('Admin Panel'),
+            subtitle: const Text('Manage Ads, Popups, Kill App'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => context.push('/admin'),
+          ),
+          const Divider(),
+
           ListTile(
             leading: const Icon(Icons.lock_outline),
             title: const Text('Reset PIN'),
@@ -2447,7 +3863,165 @@ class SettingsScreen extends ConsumerWidget {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 18. BILLS SCREEN
+// 20.5. ADMIN PANEL SCREEN
+// ═════════════════════════════════════════════════════════════════
+class AdminPanelScreen extends ConsumerStatefulWidget {
+  const AdminPanelScreen({super.key});
+  @override
+  ConsumerState<AdminPanelScreen> createState() => _AdminPanelScreenState();
+}
+
+class _AdminPanelScreenState extends ConsumerState<AdminPanelScreen> {
+  // Ad
+  final _adTitleC = TextEditingController();
+  final _adDescC = TextEditingController();
+  bool _adEnabled = false;
+
+  // Popup
+  String _popupType = 'update';
+  final _popTitleC = TextEditingController();
+  final _popDescC = TextEditingController();
+  final _popVerC = TextEditingController();
+  bool _popEnabled = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _adTitleC.text = AdService.instance.adTitle;
+    _adDescC.text = AdService.instance.adDesc;
+    _adEnabled = AdService.instance.adEnabled;
+    _popupType = AdService.instance.popupType.isEmpty ? 'update' : AdService.instance.popupType;
+    _popTitleC.text = AdService.instance.popupTitle;
+    _popDescC.text = AdService.instance.popupDesc;
+    _popVerC.text = AdService.instance.popupVersion;
+    _popEnabled = AdService.instance.popupEnabled;
+  }
+
+  Future<void> _saveToFirebase() async {
+    final db = FirebaseDatabase.instance.ref();
+    await db.child('config/ad').update({
+      'title': _adTitleC.text.trim(),
+      'desc': _adDescC.text.trim(),
+      'enabled': _adEnabled,
+    });
+    await db.child('config/popup').update({
+      'type': _popupType,
+      'title': _popTitleC.text.trim(),
+      'desc': _popDescC.text.trim(),
+      'version': _popVerC.text.trim(),
+      'enabled': _popEnabled,
+    });
+    await AdService.instance.sync();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Saved to Firebase ✅')));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Admin Panel'),
+        backgroundColor: Colors.orange,
+        foregroundColor: Colors.white,
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const Text('Ad Configuration',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _adTitleC,
+            decoration: const InputDecoration(
+              labelText: 'Ad Title',
+              hintText: 'Sponsored',
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _adDescC,
+            maxLines: 2,
+            decoration: const InputDecoration(
+              labelText: 'Ad Description',
+              hintText: 'Your ad description here',
+            ),
+          ),
+          SwitchListTile(
+            title: const Text('Ad Enabled'),
+            value: _adEnabled,
+            onChanged: (v) => setState(() => _adEnabled = v),
+          ),
+
+          const Divider(height: 32),
+          const Text('Popup Configuration',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          DropdownButtonFormField<String>(
+            value: _popupType,
+            decoration: const InputDecoration(labelText: 'Popup Type'),
+            items: const [
+              DropdownMenuItem(value: 'update', child: Text('Update (no cut)')),
+              DropdownMenuItem(value: 'kill', child: Text('Kill App')),
+              DropdownMenuItem(value: 'ad', child: Text('Ad Popup')),
+            ],
+            onChanged: (v) {
+              if (v != null) setState(() => _popupType = v);
+            },
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _popTitleC,
+            decoration: const InputDecoration(labelText: 'Popup Title'),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _popDescC,
+            maxLines: 2,
+            decoration: const InputDecoration(labelText: 'Popup Description'),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _popVerC,
+            decoration: const InputDecoration(
+              labelText: 'Version (for Update popup)',
+              hintText: '1.0.2',
+            ),
+          ),
+          SwitchListTile(
+            title: const Text('Popup Enabled'),
+            value: _popEnabled,
+            onChanged: (v) => setState(() => _popEnabled = v),
+          ),
+
+          const SizedBox(height: 24),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.orange,
+              minimumSize: const Size.fromHeight(50),
+            ),
+            onPressed: _saveToFirebase,
+            icon: const Icon(Icons.cloud_upload),
+            label: const Text('SAVE TO FIREBASE'),
+          ),
+
+          const SizedBox(height: 24),
+          const Text('Info',
+              style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          const Text(
+            'These settings are saved to Firebase Realtime Database at /config/ad and /config/popup. All users will receive updates on next app open.',
+            style: TextStyle(fontSize: 12, color: Colors.grey),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ═════════════════════════════════════════════════════════════════
+// 21. BILLS SCREEN
 // ═════════════════════════════════════════════════════════════════
 class BillsScreen extends StatelessWidget {
   const BillsScreen({super.key});
@@ -2479,7 +4053,7 @@ class BillsScreen extends StatelessWidget {
         onTap: () {
           context.push('/amount', extra: {
             'name': title,
-            'upi': 'bill@noxpay',
+            'upi': 'bill@phonepe',
             'color': 0xFF5F259F,
           });
         },
@@ -2489,7 +4063,7 @@ class BillsScreen extends StatelessWidget {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 19. BANKS SCREEN
+// 22. BANKS SCREEN
 // ═════════════════════════════════════════════════════════════════
 class BanksScreen extends StatelessWidget {
   const BanksScreen({super.key});
@@ -2502,8 +4076,7 @@ class BanksScreen extends StatelessWidget {
         children: [
           Card(
             child: ListTile(
-              leading:
-                  const Icon(Icons.account_balance, color: AppConfig.primary),
+              leading: const Icon(Icons.account_balance, color: AppConfig.primary),
               title: const Text('HDFC Bank'),
               subtitle: const Text('•••• 4521'),
               trailing: const Chip(label: Text('Primary')),
@@ -2511,10 +4084,16 @@ class BanksScreen extends StatelessWidget {
           ),
           Card(
             child: ListTile(
-              leading:
-                  const Icon(Icons.account_balance, color: AppConfig.primary),
+              leading: const Icon(Icons.account_balance, color: AppConfig.primary),
               title: const Text('ICICI Bank'),
               subtitle: const Text('•••• 8832'),
+            ),
+          ),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.account_balance, color: AppConfig.primary),
+              title: const Text('SBI Bank'),
+              subtitle: const Text('•••• 2210'),
             ),
           ),
         ],
@@ -2524,7 +4103,7 @@ class BanksScreen extends StatelessWidget {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 20. PAY CONTACT SCREEN
+// 23. PAY CONTACT SCREEN
 // ═════════════════════════════════════════════════════════════════
 class PayContactScreen extends StatelessWidget {
   const PayContactScreen({super.key});
@@ -2557,7 +4136,7 @@ class PayContactScreen extends StatelessWidget {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 21. PAY UPI SCREEN
+// 24. PAY UPI SCREEN
 // ═════════════════════════════════════════════════════════════════
 class PayUpiScreen extends StatefulWidget {
   const PayUpiScreen({super.key});
