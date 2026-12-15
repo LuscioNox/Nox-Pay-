@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
+import 'package:audioplayers/audioplayers.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +10,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:intl/intl.dart';
+import 'package:lottie/lottie.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -39,6 +41,7 @@ class AppTheme {
       brightness: b,
       useMaterial3: true,
       scaffoldBackgroundColor: bg,
+      fontFamily: 'Inter',
       colorScheme: ColorScheme.fromSeed(
         seedColor: AppConfig.primary,
         brightness: b,
@@ -90,6 +93,18 @@ class Fmt {
     if (diff == 0) return 'Today';
     if (diff == 1) return 'Yesterday';
     return DateFormat('d MMM yyyy').format(d);
+  }
+}
+
+class SoundService {
+  SoundService._();
+  static final AudioPlayer _player = AudioPlayer();
+
+  static Future<void> play(String asset) async {
+    try {
+      await _player.stop();
+      await _player.play(AssetSource(asset));
+    } catch (_) {}
   }
 }
 
@@ -375,7 +390,7 @@ class DemoBadge extends StatelessWidget {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 1. SPLASH SCREEN
+// 1. SPLASH SCREEN (with splash.gif)
 // ═════════════════════════════════════════════════════════════════
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
@@ -387,7 +402,7 @@ class _SplashScreenState extends State<SplashScreen> {
   @override
   void initState() {
     super.initState();
-    Timer(const Duration(seconds: 2), _next);
+    Timer(const Duration(seconds: 3), _next);
   }
 
   void _next() {
@@ -404,16 +419,27 @@ class _SplashScreenState extends State<SplashScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: const Color(0xFF5F259F),
       body: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const AppLogo(size: 120),
+            Image.asset(
+              'assets/splash.gif',
+              width: 220,
+              height: 220,
+              fit: BoxFit.contain,
+              errorBuilder: (_, __, ___) => const AppLogo(size: 120),
+            ),
             const SizedBox(height: 24),
-            Text(AppConfig.appName,
-                style: const TextStyle(fontSize: 32, fontWeight: FontWeight.w800)),
+            const Text(AppConfig.appName,
+                style: TextStyle(
+                    fontSize: 32,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.white)),
             const SizedBox(height: 8),
-            Text(AppConfig.tagline, style: const TextStyle(color: Colors.grey)),
+            const Text(AppConfig.tagline,
+                style: TextStyle(color: Colors.white70)),
           ],
         ),
       ),
@@ -833,9 +859,9 @@ class HomeScreen extends ConsumerWidget {
                     childAspectRatio: 0.85,
                     children: [
                       _billIcon(context, Icons.phone_android, 'Mobile\nRecharge', Colors.blue),
-_billIcon(context, Icons.credit_card, 'Credit Card\nBill', Colors.green),
-_billIcon(context, Icons.bolt, 'Electricity\nBill', Colors.orange),
-_billIcon(context, Icons.account_balance_wallet, 'Loan\nRepayment', Colors.red),
+                      _billIcon(context, Icons.credit_card, 'Credit Card\nBill', Colors.green),
+                      _billIcon(context, Icons.bolt, 'Electricity\nBill', Colors.orange),
+                      _billIcon(context, Icons.account_balance_wallet, 'Loan\nRepayment', Colors.red),
                     ],
                   ),
                 ],
@@ -1069,6 +1095,7 @@ class _RealScanScreenState extends State<RealScanScreen> {
                           if (uri != null &&
                               uri.queryParameters.containsKey('pa')) {
                             Feedback.success();
+                            SoundService.play('soun.mp3');
                             final pa = uri.queryParameters['pa']!;
                             final pn =
                                 uri.queryParameters['pn'] ?? pa.split('@').first;
@@ -1295,7 +1322,7 @@ class _AmountScreenState extends State<AmountScreen> {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 10. PIN SCREEN
+// 10. PIN SCREEN (First-time Create + Confirm + Verify)
 // ═════════════════════════════════════════════════════════════════
 class PinScreen extends StatefulWidget {
   final Map<String, dynamic> flow;
@@ -1353,13 +1380,14 @@ class _PinScreenState extends State<PinScreen> {
         if (_pin == _first) {
           await SecurityService.instance.setPin(_pin);
           Feedback.success();
+          SoundService.play('soun.mp3');
           if (mounted) {
             context.pushReplacement('/processing', extra: widget.flow);
           }
         } else {
           Feedback.error();
           setState(() {
-            _err = 'PINs do not match';
+            _err = 'PINs do not match. Try again.';
             _pin = '';
             _confirming = false;
             _first = '';
@@ -1370,6 +1398,7 @@ class _PinScreenState extends State<PinScreen> {
       final ok = await SecurityService.instance.verifyPin(_pin);
       if (ok) {
         Feedback.success();
+        SoundService.play('soun.mp3');
         if (mounted) {
           context.pushReplacement('/processing', extra: widget.flow);
         }
@@ -1377,7 +1406,7 @@ class _PinScreenState extends State<PinScreen> {
         Feedback.error();
         setState(() {
           _pin = '';
-          _err = 'Incorrect PIN';
+          _err = 'Incorrect PIN. Try again.';
         });
       }
     }
@@ -1385,13 +1414,27 @@ class _PinScreenState extends State<PinScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final title =
-        _creating ? (_confirming ? 'Confirm PIN' : 'Create PIN') : 'Enter PIN';
+    final title = _creating
+        ? (_confirming ? 'Confirm PIN' : 'Create new PIN')
+        : 'Enter your PIN';
+
     return Scaffold(
       appBar: AppBar(title: Text(title)),
       body: Column(
         children: [
           const Spacer(),
+          if (_creating && !_confirming)
+            const Padding(
+              padding: EdgeInsets.only(bottom: 12),
+              child: Text('Set a 4-digit PIN for payments',
+                  style: TextStyle(color: Colors.grey, fontSize: 14)),
+            ),
+          if (_creating && _confirming)
+            const Padding(
+              padding: EdgeInsets.only(bottom: 12),
+              child: Text('Re-enter the same PIN to confirm',
+                  style: TextStyle(color: Colors.grey, fontSize: 14)),
+            ),
           if (_err != null)
             Padding(
               padding: const EdgeInsets.only(bottom: 16),
@@ -1447,7 +1490,7 @@ class _PinScreenState extends State<PinScreen> {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 11. PROCESSING SCREEN
+// 11. PROCESSING SCREEN (with Lottie + Sound)
 // ═════════════════════════════════════════════════════════════════
 class ProcessingScreen extends StatefulWidget {
   final Map<String, dynamic> flow;
@@ -1464,6 +1507,9 @@ class _ProcessingScreenState extends State<ProcessingScreen> {
   }
 
   Future<void> _run() async {
+    try {
+      await SoundService.play('soun.mp3');
+    } catch (_) {}
     await Future.delayed(const Duration(seconds: 2));
     final payee = widget.flow['payee'] as Map<String, dynamic>;
     final amount = widget.flow['amount'] as double;
@@ -1491,14 +1537,25 @@ class _ProcessingScreenState extends State<ProcessingScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return const Scaffold(
+    return Scaffold(
       body: Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            CircularProgressIndicator(),
-            SizedBox(height: 20),
-            Text('Processing Payment...', style: TextStyle(fontSize: 18)),
+            SizedBox(
+              width: 150,
+              height: 150,
+              child: Lottie.asset(
+                'assets/processing.json',
+                errorBuilder: (_, __, ___) => const CircularProgressIndicator(),
+              ),
+            ),
+            const SizedBox(height: 20),
+            const Text('Processing Payment...',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            const Text('Please wait',
+                style: TextStyle(fontSize: 13, color: Colors.grey)),
           ],
         ),
       ),
@@ -1507,7 +1564,7 @@ class _ProcessingScreenState extends State<ProcessingScreen> {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 12. PHONEPE-STYLE PREMIUM RECEIPT SCREEN
+// 12. PHONEPE-STYLE PREMIUM RECEIPT SCREEN (with Lottie)
 // ═════════════════════════════════════════════════════════════════
 class PremiumResultScreen extends StatefulWidget {
   final Map<String, dynamic> flow;
@@ -1527,6 +1584,7 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
         vsync: this, duration: const Duration(milliseconds: 600))
       ..forward();
     Feedback.success();
+    SoundService.play('soun.mp3');
   }
 
   @override
@@ -1550,6 +1608,7 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
       body: SafeArea(
         child: Column(
           children: [
+            // Green Header
             Container(
               width: double.infinity,
               padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
@@ -1581,10 +1640,22 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
                 ],
               ),
             ),
+
             Expanded(
               child: SingleChildScrollView(
                 child: Column(
                   children: [
+                    // Lottie Success Animation
+                    if (ok)
+                      SizedBox(
+                        height: 140,
+                        child: Lottie.asset(
+                          'assets/success.json',
+                          errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                        ),
+                      ),
+
+                    // Paid to card
                     Container(
                       margin: const EdgeInsets.all(12),
                       padding: const EdgeInsets.all(20),
@@ -1639,6 +1710,8 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
                         ],
                       ),
                     ),
+
+                    // Transfer Details
                     Container(
                       margin: const EdgeInsets.symmetric(horizontal: 12),
                       padding: const EdgeInsets.all(16),
@@ -1671,6 +1744,8 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
                         ],
                       ),
                     ),
+
+                    // Actions row
                     Container(
                       margin: const EdgeInsets.all(12),
                       padding: const EdgeInsets.symmetric(vertical: 16),
@@ -1693,6 +1768,8 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
                         ],
                       ),
                     ),
+
+                    // Support
                     Container(
                       margin: const EdgeInsets.symmetric(horizontal: 12),
                       padding: const EdgeInsets.all(14),
@@ -1712,6 +1789,8 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
                         ],
                       ),
                     ),
+
+                    // Powered by
                     const Padding(
                       padding: EdgeInsets.all(20),
                       child: Column(
@@ -1743,6 +1822,8 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
                 ),
               ),
             ),
+
+            // DONE button
             Container(
               width: double.infinity,
               padding: const EdgeInsets.all(16),
@@ -1806,7 +1887,7 @@ class _PremiumResultScreenState extends State<PremiumResultScreen>
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 13. CHECK BALANCE SCREEN (PhonePe Dark Theme)
+// 13. CHECK BALANCE SCREEN (PhonePe Dark Theme + Amount Reveal)
 // ═════════════════════════════════════════════════════════════════
 class CheckBalanceScreen extends StatefulWidget {
   const CheckBalanceScreen({super.key});
@@ -2270,6 +2351,7 @@ class _RewardsScreenState extends State<RewardsScreen> {
               onTap: () {
                 if (!_scratched) {
                   Feedback.success();
+                  SoundService.play('soun.mp3');
                   setState(() => _scratched = true);
                 }
               },
@@ -2346,7 +2428,7 @@ class SettingsScreen extends ConsumerWidget {
               await SecurityService.instance.clearPin();
               if (!context.mounted) return;
               ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('PIN Reset')));
+                  const SnackBar(content: Text('PIN Reset Successful')));
             },
           ),
           ListTile(
@@ -2376,25 +2458,31 @@ class BillsScreen extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          _billTile(Icons.phone_android, 'Mobile Recharge'),
-          _billTile(Icons.tv, 'DTH Recharge'),
-          _billTile(Icons.bolt, 'Electricity'),
-          _billTile(Icons.local_fire_department, 'Gas'),
-          _billTile(Icons.water_drop, 'Water'),
-          _billTile(Icons.directions_car, 'FASTag'),
+          _billTile(context, Icons.phone_android, 'Mobile Recharge'),
+          _billTile(context, Icons.tv, 'DTH Recharge'),
+          _billTile(context, Icons.bolt, 'Electricity'),
+          _billTile(context, Icons.local_fire_department, 'Gas'),
+          _billTile(context, Icons.water_drop, 'Water'),
+          _billTile(context, Icons.directions_car, 'FASTag'),
         ],
       ),
     );
   }
 
-  Widget _billTile(IconData icon, String title) {
+  Widget _billTile(BuildContext context, IconData icon, String title) {
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
       child: ListTile(
         leading: Icon(icon, color: AppConfig.primary),
         title: Text(title),
         trailing: const Icon(Icons.chevron_right),
-        onTap: () {},
+        onTap: () {
+          context.push('/amount', extra: {
+            'name': title,
+            'upi': 'bill@noxpay',
+            'color': 0xFF5F259F,
+          });
+        },
       ),
     );
   }
