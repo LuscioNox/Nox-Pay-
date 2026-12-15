@@ -463,7 +463,7 @@ void main() async {
   await FirebaseService.instance.registerDevice(uid);
   await AdService.instance.sync();
   runApp(ProviderScope(
-    overrides: [uniqueIdP.overrideWithValue(uid)],
+    overrides: [uniqueIdP.overrideWith((ref) => uid)],
     child: const PhonePeApp(),
   ));
 }
@@ -3477,7 +3477,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             ),
             child: Row(
               children: [
-                const Expanded(
+                Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
