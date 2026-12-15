@@ -42,5 +42,23 @@ flutter:
   assets:
     - assets/
     - assets/logo.png
-    - assets/sounds/
-    - assets/lottie/
+    - assets/splash.gif
+    - assets/soun.mp3
+    - assets/c1.mp4
+    - assets/green_success_loader.json
+    - assets/Insider-loading.json
+    - assets/processing.json
+    - assets/success.json
+    - assets/success_confetti.json
+    - assets/transaction.json
+  fonts:
+    - family: Inter
+      fonts:
+        - asset: assets/inter_regular.ttf
+        - asset: assets/inter_medium.ttf
+          weight: 500
+        - asset: assets/inter_bold.ttf
+          weight: 700
+    - family: Roboto
+      fonts:
+        - asset: assets/roboto.ttf
