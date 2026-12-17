@@ -5698,62 +5698,7 @@ class PopupManager {
 // ═════════════════════════════════════════════════════════════════
 // 30. LIVE POPUP WATCHER (Real-time from Firebase)
 // ═════════════════════════════════════════════════════════════════
-class LivePopupWatcher extends ConsumerStatefulWidget {
-  const LivePopupWatcher({super.key});
-  @override
-  ConsumerState<LivePopupWatcher> createState() => _LivePopupWatcherState();
-}
 
-class _LivePopupWatcherState extends ConsumerState<LivePopupWatcher> {
-  StreamSubscription? _sub;
-  String? _lastShownId;
-
-  @override
-  void initState() {
-    super.initState();
-    _startListening();
-  }
-
-  void _startListening() async {
-    if (!FirebaseService.instance.ready) return;
-    final db = FirebaseDatabase.instance.ref('config/livePopup');
-    _sub = db.onValue.listen((event) {
-      final v = event.snapshot.value;
-      if (v is Map) {
-        final data = Map<String, dynamic>.from(v);
-        ref.read(livePopupP.notifier).state = data;
-        if (data['enabled'] == true && mounted) {
-          final title = (data['title'] ?? '').toString();
-          final desc = (data['desc'] ?? '').toString();
-          final uniqueKey = '$title|$desc';
-          if (uniqueKey.isNotEmpty &&
-              uniqueKey != _lastShownId &&
-              title.isNotEmpty) {
-            _lastShownId = uniqueKey;
-            // Notify user via local notification
-            NotifyService.instance.showGeneric(
-              title.isEmpty ? '📢 New from Admin' : title,
-              desc.isEmpty ? 'You have a new notification' : desc,
-            );
-          }
-        }
-      } else {
-        ref.read(livePopupP.notifier).state = null;
-      }
-    });
-  }
-
-  @override
-  void dispose() {
-    _sub?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return const SizedBox.shrink();
-  }
-}
 
 // ═════════════════════════════════════════════════════════════════
 // 31. QUICK ACTIONS
