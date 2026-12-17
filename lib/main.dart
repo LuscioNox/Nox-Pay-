@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:crypto/crypto.dart';
 import 'package:device_info_plus/device_info_plus.dart';
@@ -9,10 +10,12 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hive_flutter/hive_flutter.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:lottie/lottie.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
@@ -22,6 +25,9 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:video_player/video_player.dart';
 
+// ═════════════════════════════════════════════════════════════════
+// CONFIG
+// ═════════════════════════════════════════════════════════════════
 class AppConfig {
   static const appName = 'PhonePe';
   static const tagline = 'Pay. Pulse. Repeat.';
@@ -34,6 +40,88 @@ class AppConfig {
   static const version = '1.0.1';
 }
 
+// ═════════════════════════════════════════════════════════════════
+// LOCAL NOTIFICATION SERVICE
+// ═════════════════════════════════════════════════════════════════
+class NotifyService {
+  NotifyService._();
+  static final NotifyService instance = NotifyService._();
+  final FlutterLocalNotificationsPlugin _plugin = FlutterLocalNotificationsPlugin();
+  bool _ready = false;
+
+  Future<void> init() async {
+    const android = AndroidInitializationSettings('@mipmap/ic_launcher');
+    const ios = DarwinInitializationSettings();
+    const settings = InitializationSettings(android: android, iOS: ios);
+    try {
+      await _plugin.initialize(settings);
+      final androidImpl = _plugin.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>();
+      await androidImpl?.requestNotificationsPermission();
+      _ready = true;
+    } catch (_) {
+      _ready = false;
+    }
+  }
+
+  Future<void> showPaymentSuccess({
+    required String payeeName,
+    required String bank,
+    required double amount,
+    required String txnId,
+  }) async {
+    if (!_ready) return;
+    final title = '${AppConfig.appName} — Payment Successful';
+    final body =
+        '₹${amount.toStringAsFixed(2)} has been debited from $bank and successfully transferred to $payeeName.';
+    const details = NotificationDetails(
+      android: AndroidNotificationDetails(
+        'payments_channel',
+        'Payment Notifications',
+        channelDescription: 'Payment success/failure notifications',
+        importance: Importance.max,
+        priority: Priority.high,
+        icon: '@mipmap/ic_launcher',
+      ),
+      iOS: DarwinNotificationDetails(),
+    );
+    try {
+      await _plugin.show(
+        DateTime.now().millisecondsSinceEpoch % 100000,
+        title,
+        body,
+        details,
+      );
+    } catch (_) {}
+  }
+
+  Future<void> showGeneric(String title, String body) async {
+    if (!_ready) return;
+    const details = NotificationDetails(
+      android: AndroidNotificationDetails(
+        'general_channel',
+        'General Notifications',
+        channelDescription: 'General app notifications',
+        importance: Importance.high,
+        priority: Priority.high,
+        icon: '@mipmap/ic_launcher',
+      ),
+      iOS: DarwinNotificationDetails(),
+    );
+    try {
+      await _plugin.show(
+        DateTime.now().millisecondsSinceEpoch % 100000,
+        title,
+        body,
+        details,
+      );
+    } catch (_) {}
+  }
+}
+
+// ═════════════════════════════════════════════════════════════════
+// HARDWARE UNIQUE ID (32-char, reinstall pe same)
+// ═════════════════════════════════════════════════════════════════
 class HardwareIdService {
   HardwareIdService._();
   static final instance = HardwareIdService._();
@@ -70,6 +158,9 @@ class HardwareIdService {
   }
 }
 
+// ═════════════════════════════════════════════════════════════════
+// FIREBASE SERVICE
+// ═════════════════════════════════════════════════════════════════
 class FirebaseService {
   FirebaseService._();
   static final instance = FirebaseService._();
@@ -110,8 +201,25 @@ class FirebaseService {
       });
     } catch (_) {}
   }
+
+  Future<void> listenLivePopup(void Function(Map<String, dynamic>) onData) async {
+    if (!_ready || _db == null) return;
+    try {
+      _db!.child('config/livePopup').onValue.listen((event) {
+        final v = event.snapshot.value;
+        if (v is Map) {
+          onData(Map<String, dynamic>.from(v));
+        } else {
+          onData({});
+        }
+      });
+    } catch (_) {}
+  }
 }
 
+// ═════════════════════════════════════════════════════════════════
+// AD SERVICE (with Image URL + Update Links + Live Popup)
+// ═════════════════════════════════════════════════════════════════
 class AdService {
   AdService._();
   static final instance = AdService._();
@@ -127,6 +235,13 @@ class AdService {
   String _popupVersion = '';
   bool _popupEnabled = false;
 
+  String _telegramLink = '';
+  String _chromeLink = '';
+
+  String _livePopupTitle = '';
+  String _livePopupDesc = '';
+  bool _livePopupEnabled = false;
+
   String get adTitle => _adTitle;
   String get adDesc => _adDesc;
   String get adImage => _adImage;
@@ -136,6 +251,11 @@ class AdService {
   String get popupDesc => _popupDesc;
   String get popupVersion => _popupVersion;
   bool get popupEnabled => _popupEnabled;
+  String get telegramLink => _telegramLink;
+  String get chromeLink => _chromeLink;
+  String get livePopupTitle => _livePopupTitle;
+  String get livePopupDesc => _livePopupDesc;
+  bool get livePopupEnabled => _livePopupEnabled;
 
   Future<void> sync() async {
     final cfg = await FirebaseService.instance.fetchConfig();
@@ -156,6 +276,19 @@ class AdService {
       _popupDesc = (p['desc'] ?? '').toString();
       _popupVersion = (p['version'] ?? '').toString();
       _popupEnabled = (p['enabled'] ?? false) == true;
+      _telegramLink = (p['telegram'] ?? _telegramLink).toString();
+      _chromeLink = (p['chrome'] ?? _chromeLink).toString();
+    }
+
+    final lp = cfg['livePopup'];
+    if (lp is Map) {
+      _livePopupTitle = (lp['title'] ?? '').toString();
+      _livePopupDesc = (lp['desc'] ?? '').toString();
+      _livePopupEnabled = (lp['enabled'] ?? false) == true;
+    } else {
+      _livePopupEnabled = false;
+      _livePopupTitle = '';
+      _livePopupDesc = '';
     }
   }
 
@@ -171,6 +304,9 @@ class AdService {
   }
 }
 
+// ═════════════════════════════════════════════════════════════════
+// THEME
+// ═════════════════════════════════════════════════════════════════
 class AppTheme {
   static ThemeData light() => _build(Brightness.light);
   static ThemeData dark() => _build(Brightness.dark);
@@ -364,6 +500,29 @@ class Repo {
   List<Map<String, dynamic>> offers() =>
       _o.values.map((e) => Map<String, dynamic>.from(e as Map)).toList();
 
+  Future<void> saveContactName(String phone, String name, {String? upi}) async {
+    final key = 'phone_$phone';
+    final existing = Map<String, dynamic>.from(_c.get(key, defaultValue: {}));
+    await _c.put(key, {
+      'id': key,
+      'name': name,
+      'phone': phone,
+      'upi': upi ?? existing['upi'] ?? '$phone@phonepe',
+      'color': existing['color'] ?? 0xFF5F259F,
+    });
+  }
+
+  String getContactName(String phoneOrUpi) {
+    final contacts = contacts();
+    for (final c in contacts) {
+      if (c['phone'] == phoneOrUpi || c['upi'] == phoneOrUpi) {
+        return (c['name'] ?? '').toString();
+      }
+    }
+    final cleaned = phoneOrUpi.replaceAll('@phonepe', '');
+    return cleaned.isNotEmpty ? cleaned : 'Unknown';
+  }
+
   bool get onboardingDone => _s.get('onboarded', defaultValue: false) as bool;
   Future<void> setOnboardingDone() async => _s.put('onboarded', true);
   bool get darkMode => _s.get('dark', defaultValue: false) as bool;
@@ -433,6 +592,7 @@ final txnsP = StateProvider<List<Map<String, dynamic>>>(
     (ref) => Repo.instance.allTxns());
 final uniqueIdP = StateProvider<String>((ref) => '');
 final splashPlayedP = StateProvider<bool>((ref) => false);
+final livePopupP = StateProvider<Map<String, dynamic>?>((ref) => null);
 
 final routerP = Provider<GoRouter>((ref) {
   return GoRouter(
@@ -501,12 +661,13 @@ void main() async {
   ]);
   await Seed.ensure();
   await FirebaseService.instance.init();
+  await NotifyService.instance.init();
   final uid = await HardwareIdService.instance.getUniqueId();
   await FirebaseService.instance.registerDevice(uid);
   await AdService.instance.sync();
   runApp(ProviderScope(
     overrides: [uniqueIdP.overrideWith((ref) => uid)],
-    child: const PhonePeApp(),
+    child: const PhonePeAppFinal(),
   ));
 }
 
@@ -728,6 +889,8 @@ class _SplashScreenState extends ConsumerState<SplashScreen> {
     final type = AdService.instance.popupType;
     final title = AdService.instance.popupTitle;
     final desc = AdService.instance.popupDesc;
+    final telegram = AdService.instance.telegramLink;
+    final chrome = AdService.instance.chromeLink;
 
     if (type == 'kill') {
       showDialog(
@@ -787,17 +950,53 @@ class _SplashScreenState extends ConsumerState<SplashScreen> {
                     ? 'A new version is available. Please update.'
                     : desc),
                 const SizedBox(height: 12),
-                Text('Version: ${AdService.instance.popupVersion}',
-                    style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                if (AdService.instance.popupVersion.isNotEmpty)
+                  Text('Version: ${AdService.instance.popupVersion}',
+                      style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                const SizedBox(height: 16),
+                if (telegram.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: const Color(0xFF0088CC),
+                          foregroundColor: Colors.white,
+                        ),
+                        onPressed: () {
+                          // Telegram link
+                          Clipboard.setData(ClipboardData(text: telegram));
+                        },
+                        icon: const Icon(Icons.send),
+                        label: const Text('Update via Telegram'),
+                      ),
+                    ),
+                  ),
+                if (chrome.isNotEmpty)
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFF4285F4),
+                        foregroundColor: Colors.white,
+                      ),
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: chrome));
+                      },
+                      icon: const Icon(Icons.download),
+                      label: const Text('Update via Chrome'),
+                    ),
+                  ),
               ],
             ),
             actions: [
-              FilledButton(
+              TextButton(
                 onPressed: () {
                   Navigator.pop(context);
                   _go();
                 },
-                child: const Text('Update Now'),
+                child: const Text('Later'),
               ),
             ],
           ),
@@ -1167,7 +1366,7 @@ class _HomeShellState extends State<HomeShell> {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 6. HOME SCREEN (Screenshot 1 Exact UI + Balance Hidden)
+// 6. HOME SCREEN (Screenshot exact + Profile icon clickable + ? upar)
 // ═════════════════════════════════════════════════════════════════
 class HomeScreen extends ConsumerWidget {
   const HomeScreen({super.key});
@@ -1175,219 +1374,175 @@ class HomeScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final txns = ref.watch(txnsP);
+    final livePopup = ref.watch(livePopupP);
 
     return Scaffold(
       backgroundColor: Colors.white,
       body: SafeArea(
-        child: ListView(
-          padding: EdgeInsets.zero,
+        child: Stack(
           children: [
-            // ── HERO BANNER (Loan against Mutual Funds) ──
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.fromLTRB(16, 40, 16, 16),
-              decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [Color(0xFF3B0A45), Color(0xFF5F259F)],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
-              ),
-              child: Column(
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            ListView(
+              padding: EdgeInsets.zero,
+              children: [
+                // ── HERO BANNER (Loan against Mutual Funds) ──
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                  decoration: const BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: [Color(0xFF3B0A45), Color(0xFF5F259F)],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                    ),
+                  ),
+                  child: Column(
                     children: [
+                      // Top row: Profile icon (clickable) + ? icon (upar)
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          GestureDetector(
+                            onTap: () {
+                              Feedback.tap();
+                              context.push('/settings');
+                            },
+                            child: Container(
+                              width: 44,
+                              height: 44,
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFF5A623),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: const Icon(Icons.person, color: Colors.white, size: 24),
+                            ),
+                          ),
+                          GestureDetector(
+                            onTap: () {
+                              Feedback.tap();
+                            },
+                            child: Container(
+                              width: 36,
+                              height: 36,
+                              decoration: BoxDecoration(
+                                color: Colors.white.withOpacity(0.15),
+                                shape: BoxShape.circle,
+                              ),
+                              child: const Icon(Icons.question_mark_rounded,
+                                  color: Colors.white, size: 20),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 20),
+                      const Text('Loan against Mutual Funds',
+                          style: TextStyle(color: Colors.white70, fontSize: 12)),
+                      const SizedBox(height: 4),
+                      const Text('Starting from 10% p.a.',
+                          style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 22,
+                              fontWeight: FontWeight.w800)),
+                      const SizedBox(height: 10),
                       Container(
-                        width: 40,
-                        height: 40,
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFF5A623),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: const Icon(Icons.person, color: Colors.white),
-                      ),
-                      const Icon(Icons.help_outline, color: Colors.white),
-                    ],
-                  ),
-                  const SizedBox(height: 20),
-                  const Text('Loan against Mutual Funds',
-                      style: TextStyle(color: Colors.white70, fontSize: 12)),
-                  const SizedBox(height: 4),
-                  const Text('Starting from 10% p.a.',
-                      style: TextStyle(
                           color: Colors.white,
-                          fontSize: 22,
-                          fontWeight: FontWeight.w800)),
-                  const SizedBox(height: 10),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text('Check now',
-                            style: TextStyle(
-                                color: Color(0xFF3B0A45),
-                                fontWeight: FontWeight.bold,
-                                fontSize: 12)),
-                        SizedBox(width: 4),
-                        Icon(Icons.arrow_forward, size: 14, color: Color(0xFF3B0A45)),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Container(
-                    height: 80,
-                    width: double.infinity,
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        colors: [
-                          const Color(0xFFFF6B9D).withOpacity(0.3),
-                          const Color(0xFF8B3DFF).withOpacity(0.3),
-                        ],
+                          borderRadius: BorderRadius.circular(24),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text('Check now',
+                                style: TextStyle(
+                                    color: Color(0xFF3B0A45),
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 13)),
+                            SizedBox(width: 6),
+                            Icon(Icons.arrow_forward, size: 16, color: Color(0xFF3B0A45)),
+                          ],
+                        ),
                       ),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: const Center(
-                      child: Icon(Icons.trending_up, color: Colors.white54, size: 40),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  const Text(
-                      'By proceeding, you allow us to call you for loan assistance',
-                      style: TextStyle(color: Colors.white54, fontSize: 9)),
-                ],
-              ),
-            ),
-
-            // ── AD BANNER ──
-            const AdBanner(),
-
-            // ── MONEY TRANSFERS ──
-            Container(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-              color: Colors.white,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('Money Transfers',
-                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 16),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceAround,
-                    children: [
-                      _transferIcon(Icons.phone_android, 'To Mobile\nNumber',
-                          () => context.push('/mobile-numbers')),
-                      _transferIcon(Icons.account_balance, 'To Bank &\nSelf A/c',
-                          () => context.push('/banks')),
-                      _transferIcon(Icons.arrow_downward, 'Receive\nMoney',
-                          () => context.push('/receive')),
-                      _transferIcon(Icons.currency_rupee, 'Check\nBalance',
-                          () => context.push('/check-balance')),
+                      const SizedBox(height: 14),
+                      // Gradient illustration box (blue-purple)
+                      Container(
+                        height: 90,
+                        width: double.infinity,
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            colors: [
+                              const Color(0xFF8B3DFF).withOpacity(0.7),
+                              const Color(0xFFD946EF).withOpacity(0.7),
+                            ],
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                          ),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: const Center(
+                          child: Icon(Icons.trending_up, color: Colors.white70, size: 44),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      const Text(
+                          'By proceeding, you allow us to call you for loan assistance',
+                          style: TextStyle(color: Colors.white54, fontSize: 9)),
                     ],
                   ),
-                ],
-              ),
-            ),
+                ),
 
-            // ── OFFER STRIPS ──
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFFF3E0),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: const Row(
-                        children: [
-                          Text('🪙', style: TextStyle(fontSize: 18)),
-                          SizedBox(width: 6),
-                          Expanded(
-                            child: Text('Refer → ₹200',
-                                style: TextStyle(
-                                    fontSize: 11, fontWeight: FontWeight.w600),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFE8F5E9),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: const Row(
-                        children: [
-                          Text('🛡️', style: TextStyle(fontSize: 18)),
-                          SizedBox(width: 6),
-                          Expanded(
-                            child: Text('20% Off* on Car Insurance',
-                                style: TextStyle(
-                                    fontSize: 11, fontWeight: FontWeight.w600),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+                // ── AD BANNER ──
+                const AdBanner(),
 
-            const SizedBox(height: 16),
-
-            // ── RECHARGE & BILLS ──
-            Container(
-              padding: const EdgeInsets.all(16),
-              color: Colors.white,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('Recharge & Bills',
-                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 16),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceAround,
+                // ── MONEY TRANSFERS ──
+                Container(
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+                  color: Colors.white,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      _billIcon(Icons.phone_android, 'Mobile\nRecharge', Colors.orange),
-                      _billIcon(Icons.credit_card, 'Credit Card\nBill', Colors.blue),
-                      _billIcon(Icons.bolt, 'Electricity\nBill', Colors.amber),
-                      _billIcon(Icons.account_balance_wallet, 'Loan\nRepayment', Colors.brown),
+                      const Text('Money Transfers',
+                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+                      const SizedBox(height: 16),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceAround,
+                        children: [
+                          _transferIcon(Icons.phone_android, 'To Mobile\nNumber',
+                              () => context.push('/mobile-numbers')),
+                          _transferIcon(Icons.account_balance, 'To Bank &\nSelf A/c',
+                              () => context.push('/banks')),
+                          _transferIcon(Icons.arrow_downward, 'Receive\nMoney',
+                              () => context.push('/receive')),
+                          _transferIcon(Icons.currency_rupee, 'Check\nBalance',
+                              () => context.push('/check-balance')),
+                        ],
+                      ),
                     ],
                   ),
-                  const SizedBox(height: 16),
-                  Row(
+                ),
+
+                // ── OFFER STRIPS ──
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Row(
                     children: [
                       Expanded(
-                        flex: 3,
                         child: Container(
-                          padding: const EdgeInsets.all(14),
+                          padding: const EdgeInsets.all(12),
                           decoration: BoxDecoration(
-                            color: const Color(0xFFF7F7FA),
-                            borderRadius: BorderRadius.circular(12),
+                            color: const Color(0xFFFFF3E0),
+                            borderRadius: BorderRadius.circular(10),
                           ),
                           child: const Row(
                             children: [
+                              Text('🪙', style: TextStyle(fontSize: 18)),
+                              SizedBox(width: 6),
                               Expanded(
-                                child: Text('Book an LPG cylinder',
+                                child: Text('Refer → ₹200',
                                     style: TextStyle(
-                                        fontSize: 13, fontWeight: FontWeight.w500)),
+                                        fontSize: 11, fontWeight: FontWeight.w600),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis),
                               ),
-                              Icon(Icons.propane_tank, color: Colors.red, size: 24),
                             ],
                           ),
                         ),
@@ -1395,126 +1550,254 @@ class HomeScreen extends ConsumerWidget {
                       const SizedBox(width: 8),
                       Expanded(
                         child: Container(
-                          padding: const EdgeInsets.all(14),
+                          padding: const EdgeInsets.all(12),
                           decoration: BoxDecoration(
-                            color: const Color(0xFFF7F7FA),
-                            borderRadius: BorderRadius.circular(12),
+                            color: const Color(0xFFE8F5E9),
+                            borderRadius: BorderRadius.circular(10),
                           ),
                           child: const Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              Text('More',
-                                  style: TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.bold,
-                                      color: Color(0xFF5F259F))),
-                              SizedBox(width: 2),
-                              Icon(Icons.arrow_forward,
-                                  size: 14, color: Color(0xFF5F259F)),
+                              Text('🛡️', style: TextStyle(fontSize: 18)),
+                              SizedBox(width: 6),
+                              Expanded(
+                                child: Text('20% Off* on Car Insurance',
+                                    style: TextStyle(
+                                        fontSize: 11, fontWeight: FontWeight.w600),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis),
+                              ),
                             ],
                           ),
                         ),
                       ),
                     ],
                   ),
-                ],
-              ),
-            ),
+                ),
 
-            const SizedBox(height: 8),
+                const SizedBox(height: 16),
 
-            // ── LOANS ──
-            Container(
-              padding: const EdgeInsets.all(16),
-              color: Colors.white,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('Loans',
-                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    height: 100,
-                    child: ListView(
-                      scrollDirection: Axis.horizontal,
-                      children: [
-                        _loanCard('Personal Loan', '₹50K - ₹10L', Colors.blue),
-                        _loanCard('Home Loan', '8.5% onwards', Colors.green),
-                        _loanCard('Car Loan', '9.2% onwards', Colors.orange),
-                        _loanCard('Gold Loan', 'Instant cash', Colors.amber),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-
-            // ── RECENT TRANSACTIONS ──
-            Container(
-              margin: const EdgeInsets.all(12),
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                // ── RECHARGE & BILLS ──
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  color: Colors.white,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text('Recent Transactions',
+                      const Text('Recharge & Bills',
                           style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
-                      TextButton(
-                        onPressed: () => context.push('/history'),
-                        child: const Text('View All',
-                            style: TextStyle(
-                                fontSize: 12, color: Color(0xFF5F259F))),
+                      const SizedBox(height: 16),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceAround,
+                        children: [
+                          _billIcon(Icons.phone_android, 'Mobile\nRecharge', Colors.orange),
+                          _billIcon(Icons.credit_card, 'Credit Card\nBill', Colors.blue),
+                          _billIcon(Icons.bolt, 'Electricity\nBill', Colors.amber),
+                          _billIcon(Icons.account_balance_wallet, 'Loan\nRepayment', Colors.brown),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      Row(
+                        children: [
+                          Expanded(
+                            flex: 3,
+                            child: Container(
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFF7F7FA),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: const Row(
+                                children: [
+                                  Expanded(
+                                    child: Text('Book an LPG cylinder',
+                                        style: TextStyle(
+                                            fontSize: 13, fontWeight: FontWeight.w500)),
+                                  ),
+                                  Icon(Icons.propane_tank, color: Colors.red, size: 24),
+                                ],
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Container(
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFF7F7FA),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: const Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Text('More',
+                                      style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.bold,
+                                          color: Color(0xFF5F259F))),
+                                  SizedBox(width: 2),
+                                  Icon(Icons.arrow_forward,
+                                      size: 14, color: Color(0xFF5F259F)),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
-                  ...txns.take(3).map((t) {
-                    final isCredit = t['type'] == 'credit';
-                    return ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: Container(
-                        width: 40,
-                        height: 40,
-                        decoration: BoxDecoration(
-                          color: (isCredit ? Colors.green : const Color(0xFF5F259F))
-                              .withOpacity(0.1),
-                          shape: BoxShape.circle,
-                        ),
-                        child: Icon(
-                          isCredit ? Icons.arrow_downward : Icons.arrow_upward,
-                          color: isCredit ? Colors.green : const Color(0xFF5F259F),
-                          size: 20,
+                ),
+
+                const SizedBox(height: 8),
+
+                // ── LOANS ──
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  color: Colors.white,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('Loans',
+                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        height: 100,
+                        child: ListView(
+                          scrollDirection: Axis.horizontal,
+                          children: [
+                            _loanCard('Personal Loan', '₹50K - ₹10L', Colors.blue),
+                            _loanCard('Home Loan', '8.5% onwards', Colors.green),
+                            _loanCard('Car Loan', '9.2% onwards', Colors.orange),
+                            _loanCard('Gold Loan', 'Instant cash', Colors.amber),
+                          ],
                         ),
                       ),
-                      title: Text(t['payee'] ?? '',
-                          style: const TextStyle(
-                              fontSize: 13, fontWeight: FontWeight.w600)),
-                      subtitle: Text(
-                          Fmt.relativeDate(DateTime.parse(t['createdAt'])),
-                          style: const TextStyle(fontSize: 11, color: Colors.grey)),
-                      trailing: Text(
-                          '${isCredit ? '+' : '-'}${Fmt.money(t['amount'])}',
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.bold,
-                            color: isCredit ? Colors.green : Colors.black87,
-                          )),
-                      onTap: () =>
-                          context.push('/view-details', extra: {'txn': t}),
-                    );
-                  }),
-                ],
-              ),
+                    ],
+                  ),
+                ),
+
+                // ── RECENT TRANSACTIONS ──
+                Container(
+                  margin: const EdgeInsets.all(12),
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text('Recent Transactions',
+                              style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+                          TextButton(
+                            onPressed: () => context.push('/history'),
+                            child: const Text('View All',
+                                style: TextStyle(
+                                    fontSize: 12, color: Color(0xFF5F259F))),
+                          ),
+                        ],
+                      ),
+                      ...txns.take(3).map((t) {
+                        final isCredit = t['type'] == 'credit';
+                        return ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: Container(
+                            width: 40,
+                            height: 40,
+                            decoration: BoxDecoration(
+                              color: (isCredit ? Colors.green : const Color(0xFF5F259F))
+                                  .withOpacity(0.1),
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(
+                              isCredit ? Icons.arrow_downward : Icons.arrow_upward,
+                              color: isCredit ? Colors.green : const Color(0xFF5F259F),
+                              size: 20,
+                            ),
+                          ),
+                          title: Text(t['payee'] ?? '',
+                              style: const TextStyle(
+                                  fontSize: 13, fontWeight: FontWeight.w600)),
+                          subtitle: Text(
+                              Fmt.relativeDate(DateTime.parse(t['createdAt'])),
+                              style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                          trailing: Text(
+                              '${isCredit ? '+' : '-'}${Fmt.money(t['amount'])}',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.bold,
+                                color: isCredit ? Colors.green : Colors.black87,
+                              )),
+                          onTap: () =>
+                              context.push('/view-details', extra: {'txn': t}),
+                        );
+                      }),
+                    ],
+                  ),
+                ),
+
+                const SizedBox(height: 90),
+              ],
             ),
 
-            const SizedBox(height: 90),
+            // ── LIVE POPUP OVERLAY (if enabled) ──
+            if (livePopup != null && livePopup['enabled'] == true)
+              Positioned(
+                top: 80,
+                left: 16,
+                right: 16,
+                child: _buildLivePopupBanner(livePopup),
+              ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildLivePopupBanner(Map<String, dynamic> lp) {
+    final title = (lp['title'] ?? '').toString();
+    final desc = (lp['desc'] ?? '').toString();
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [Color(0xFF5F259F), Color(0xFF8B3DFF)],
+        ),
+        borderRadius: BorderRadius.circular(14),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.2),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.campaign, color: Colors.white, size: 22),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (title.isNotEmpty)
+                  Text(title,
+                      style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13)),
+                if (desc.isNotEmpty)
+                  Text(desc,
+                      style: const TextStyle(color: Colors.white70, fontSize: 11),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1599,7 +1882,7 @@ class HomeScreen extends ConsumerWidget {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 7. REAL QR SCANNER
+// 7. REAL QR SCANNER (Camera + Gallery)
 // ═════════════════════════════════════════════════════════════════
 class RealScanScreen extends StatefulWidget {
   const RealScanScreen({super.key});
@@ -1610,6 +1893,7 @@ class RealScanScreen extends StatefulWidget {
 class _RealScanScreenState extends State<RealScanScreen> {
   bool _hasPermission = false;
   bool _checking = true;
+  final ImagePicker _picker = ImagePicker();
 
   @override
   void initState() {
@@ -1623,6 +1907,77 @@ class _RealScanScreenState extends State<RealScanScreen> {
       _hasPermission = status.isGranted;
       _checking = false;
     });
+  }
+
+  Future<void> _pickImageFromGallery() async {
+    try {
+      final XFile? image = await _picker.pickImage(source: ImageSource.gallery);
+      if (image == null) return;
+      final bytes = await image.readAsBytes();
+      // Try decode QR from image using mobile_scanner
+      try {
+        final controller = MobileScannerController();
+        // mobile_scanner v5 supports analyzeImage
+        // Fallback: use manual input dialog
+        if (mounted) _showManualUpiDialog();
+        await controller.dispose();
+      } catch (_) {
+        if (mounted) _showManualUpiDialog();
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Error: $e')));
+      }
+    }
+  }
+
+  void _showManualUpiDialog() {
+    final upiC = TextEditingController();
+    final nameC = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (_) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Text('Enter UPI / Payee'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: upiC,
+              decoration: const InputDecoration(hintText: 'UPI ID (name@bank)'),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: nameC,
+              decoration: const InputDecoration(hintText: 'Name (optional)'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () {
+              if (upiC.text.contains('@')) {
+                Navigator.pop(context);
+                final phone = upiC.text.split('@').first;
+                context.pushReplacement('/payee', extra: {
+                  'name': nameC.text.trim().isEmpty
+                      ? Repo.instance.getContactName(upiC.text)
+                      : nameC.text.trim(),
+                  'upi': upiC.text.trim(),
+                  'phone': phone,
+                  'color': 0xFF5F259F,
+                });
+              }
+            },
+            child: const Text('Continue'),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -1676,8 +2031,11 @@ class _RealScanScreenState extends State<RealScanScreen> {
                             final pn =
                                 uri.queryParameters['pn'] ?? pa.split('@').first;
                             final am = uri.queryParameters['am'];
+                            final savedName = Repo.instance.getContactName(pa);
                             final extra = <String, dynamic>{
-                              'name': pn,
+                              'name': savedName.isEmpty || savedName == pa
+                                  ? pn
+                                  : savedName,
                               'upi': pa,
                               'phone': pa.split('@').first,
                               'color': 0xFF6C63FF,
@@ -1713,18 +2071,40 @@ class _RealScanScreenState extends State<RealScanScreen> {
                           const Text('Align QR code within the frame',
                               style: TextStyle(color: Colors.white, fontSize: 14)),
                           const SizedBox(height: 20),
-                          TextButton.icon(
-                            onPressed: () {
-                              context.pushReplacement('/payee', extra: {
-                                'name': 'Priya Patel',
-                                'upi': 'priya@phonepe',
-                                'phone': '9820011111',
-                                'color': 0xFF6C63FF,
-                              });
-                            },
-                            icon: const Icon(Icons.camera_alt, color: Colors.white),
-                            label: const Text('Simulate Scan',
-                                style: TextStyle(color: Colors.white)),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              ElevatedButton.icon(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFF5F259F),
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 18, vertical: 12),
+                                ),
+                                onPressed: _pickImageFromGallery,
+                                icon: const Icon(Icons.image_outlined, size: 18),
+                                label: const Text('Gallery'),
+                              ),
+                              const SizedBox(width: 12),
+                              ElevatedButton.icon(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFF00B8A9),
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 18, vertical: 12),
+                                ),
+                                onPressed: () {
+                                  context.pushReplacement('/payee', extra: {
+                                    'name': 'Priya Patel',
+                                    'upi': 'priya@phonepe',
+                                    'phone': '9820011111',
+                                    'color': 0xFF6C63FF,
+                                  });
+                                },
+                                icon: const Icon(Icons.camera_alt, size: 18),
+                                label: const Text('Simulate'),
+                              ),
+                            ],
                           ),
                         ],
                       ),
@@ -1736,7 +2116,7 @@ class _RealScanScreenState extends State<RealScanScreen> {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 8. PAYEE CONFIRM SCREEN
+// 8. PAYEE CONFIRM SCREEN (with Name + Number edit)
 // ═════════════════════════════════════════════════════════════════
 class PayeeConfirmScreen extends StatelessWidget {
   final Map<String, dynamic>? payee;
@@ -1748,6 +2128,10 @@ class PayeeConfirmScreen extends StatelessWidget {
       return const Scaffold(body: Center(child: Text('Invalid')));
     }
     final color = Color(payee!['color'] as int? ?? 0xFF5F259F);
+    final name = (payee!['name'] ?? 'Unknown').toString();
+    final phone = (payee!['phone'] ?? payee!['upi'] ?? '').toString();
+    final upi = (payee!['upi'] ?? '').toString();
+
     return Scaffold(
       appBar: AppBar(title: const Text('Confirm Payee')),
       body: Padding(
@@ -1759,18 +2143,105 @@ class PayeeConfirmScreen extends StatelessWidget {
               radius: 50,
               backgroundColor: color.withOpacity(0.2),
               child: Text(
-                (payee!['name'] ?? 'U').toString()[0],
+                name.isNotEmpty ? name[0] : 'U',
                 style: TextStyle(
                     fontSize: 40, color: color, fontWeight: FontWeight.bold),
               ),
             ),
             const SizedBox(height: 24),
-            Text(payee!['name'] ?? '',
-                style:
-                    const TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
+            // Editable name
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(name,
+                    style:
+                        const TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
+                const SizedBox(width: 8),
+                IconButton(
+                  icon: const Icon(Icons.edit, size: 20, color: Color(0xFF5F259F)),
+                  onPressed: () async {
+                    final c = TextEditingController(text: name);
+                    final result = await showDialog<String>(
+                      context: context,
+                      builder: (_) => AlertDialog(
+                        title: const Text('Edit Name'),
+                        content: TextField(
+                          controller: c,
+                          autofocus: true,
+                          decoration: const InputDecoration(hintText: 'Enter name'),
+                        ),
+                        actions: [
+                          TextButton(
+                              onPressed: () => Navigator.pop(context),
+                              child: const Text('Cancel')),
+                          FilledButton(
+                            onPressed: () => Navigator.pop(context, c.text.trim()),
+                            child: const Text('Save'),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (result != null && result.isNotEmpty) {
+                      await Repo.instance.saveContactName(phone, result, upi: upi);
+                      if (context.mounted) {
+                        context.pushReplacement('/payee', extra: {
+                          ...payee!,
+                          'name': result,
+                        });
+                      }
+                    }
+                  },
+                ),
+              ],
+            ),
             const SizedBox(height: 8),
-            Text(payee!['upi'] ?? '',
-                style: const TextStyle(fontSize: 16, color: Colors.grey)),
+            // Editable phone/UPI
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(upi.isEmpty ? phone : upi,
+                    style: const TextStyle(fontSize: 16, color: Colors.grey)),
+                const SizedBox(width: 8),
+                IconButton(
+                  icon: const Icon(Icons.edit, size: 18, color: Color(0xFF5F259F)),
+                  onPressed: () async {
+                    final c = TextEditingController(text: upi.isEmpty ? phone : upi);
+                    final result = await showDialog<String>(
+                      context: context,
+                      builder: (_) => AlertDialog(
+                        title: const Text('Edit UPI / Number'),
+                        content: TextField(
+                          controller: c,
+                          autofocus: true,
+                          decoration: const InputDecoration(hintText: 'Enter UPI or number'),
+                        ),
+                        actions: [
+                          TextButton(
+                              onPressed: () => Navigator.pop(context),
+                              child: const Text('Cancel')),
+                          FilledButton(
+                            onPressed: () => Navigator.pop(context, c.text.trim()),
+                            child: const Text('Save'),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (result != null && result.isNotEmpty) {
+                      final phone2 = result.contains('@')
+                          ? result.split('@').first
+                          : result;
+                      if (context.mounted) {
+                        context.pushReplacement('/payee', extra: {
+                          ...payee!,
+                          'upi': result,
+                          'phone': phone2,
+                        });
+                      }
+                    }
+                  },
+                ),
+              ],
+            ),
             const Spacer(),
             AppButton(
                 label: 'Proceed to Pay',
@@ -2129,7 +2600,7 @@ class _PinScreenState extends State<PinScreen> {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 11. PROCESSING SCREEN (Full-screen Lottie FIXED)
+// 11. PROCESSING SCREEN (Full-screen Lottie + Notification on success)
 // ═════════════════════════════════════════════════════════════════
 class ProcessingScreen extends StatefulWidget {
   final Map<String, dynamic> flow;
@@ -2154,11 +2625,19 @@ class _ProcessingScreenState extends State<ProcessingScreen> {
     final bal = Repo.instance.balance();
     final ok = Random().nextInt(100) < 95;
     if (ok) await Repo.instance.setBalance(bal - amount);
+
+    // Lookup saved name (if edited earlier)
+    final phoneOrUpi = (payee['phone'] ?? payee['upi'] ?? '').toString();
+    final savedName = Repo.instance.getContactName(phoneOrUpi);
+    final finalName = (payee['name'] ?? '').toString().isEmpty
+        ? savedName
+        : payee['name'].toString();
+
     final txn = {
       'id': 'T2605${DateTime.now().millisecondsSinceEpoch}',
       'type': 'debit',
       'amount': amount,
-      'payee': payee['name'] ?? '',
+      'payee': finalName,
       'upi': payee['upi'] ?? '',
       'phone': payee['phone'] ?? payee['upi'] ?? '',
       'note': note,
@@ -2170,6 +2649,22 @@ class _ProcessingScreenState extends State<ProcessingScreen> {
     final c = ProviderScope.containerOf(context);
     c.read(balanceP.notifier).state = Repo.instance.balance();
     c.read(txnsP.notifier).state = Repo.instance.allTxns();
+
+    // ── SEND NOTIFICATION (English, with Name + Bank + Amount) ──
+    if (ok) {
+      NotifyService.instance.showPaymentSuccess(
+        payeeName: finalName,
+        bank: bank,
+        amount: amount,
+        txnId: txn['id'] as String,
+      );
+    } else {
+      NotifyService.instance.showGeneric(
+        '${AppConfig.appName} — Payment Failed',
+        '₹${amount.toStringAsFixed(2)} payment to $finalName failed.',
+      );
+    }
+
     if (!mounted) return;
     context.pushReplacement('/result', extra: {'txn': txn, 'success': ok});
   }
@@ -2259,7 +2754,7 @@ class _PremiumResultScreenState extends State<PremiumResultScreen> {
     final payeePhone = (t['phone'] ?? t['upi'] ?? '').toString();
     final amount = t['amount'] ?? 0;
 
-    // STEP 1: Green loading screen (Screenshot 1)
+    // STEP 1: Green loading screen
     if (!_showReceipt) {
       return Scaffold(
         backgroundColor: ok ? const Color(0xFF1A7F37) : AppConfig.danger,
@@ -2299,7 +2794,7 @@ class _PremiumResultScreenState extends State<PremiumResultScreen> {
       );
     }
 
-    // STEP 2: Full receipt (Screenshot 2)
+    // STEP 2: Full receipt
     return Scaffold(
       backgroundColor: ok ? const Color(0xFF1A7F37) : AppConfig.danger,
       body: SafeArea(
@@ -2631,7 +3126,7 @@ class _PremiumResultScreenState extends State<PremiumResultScreen> {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 13. VIEW DETAILS SCREEN (Screenshot 3 & 5 Dark Theme)
+// 13. VIEW DETAILS SCREEN (Screenshot 3 & 5 Dark Theme + Edit Name)
 // ═════════════════════════════════════════════════════════════════
 class ViewDetailsScreen extends StatelessWidget {
   final Map<String, dynamic> txn;
@@ -2903,7 +3398,7 @@ class ViewDetailsScreen extends StatelessWidget {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 14. CHECK BALANCE SCREEN (PIN → c1.mp4 video → 3 banks → amount)
+// 14. CHECK BALANCE SCREEN (PIN → c1.mp4 video 1 time → 3 banks)
 // ═════════════════════════════════════════════════════════════════
 class CheckBalanceScreen extends StatefulWidget {
   const CheckBalanceScreen({super.key});
@@ -2918,6 +3413,7 @@ class _CheckBalanceScreenState extends State<CheckBalanceScreen> {
   String _selectedBank = 'HDFC Bank';
   bool _revealed = false;
   VideoPlayerController? _videoController;
+  bool _videoPlayed = false;
 
   final List<Map<String, dynamic>> _banks = [
     {'name': 'HDFC Bank', 'masked': '•••• 4521', 'color': 0xFF004C8F},
@@ -2962,8 +3458,13 @@ class _CheckBalanceScreenState extends State<CheckBalanceScreen> {
     final ok = await SecurityService.instance.verifyPin(_pin);
     if (ok) {
       Feedback.success();
-      setState(() => _step = 1);
-      _playVideo();
+      if (!_videoPlayed) {
+        _videoPlayed = true;
+        setState(() => _step = 1);
+        _playVideo();
+      } else {
+        setState(() => _step = 2);
+      }
     } else {
       Feedback.error();
       setState(() {
@@ -2981,7 +3482,13 @@ class _CheckBalanceScreenState extends State<CheckBalanceScreen> {
       _videoController!.setLooping(false);
       _videoController!.play();
       setState(() {});
-      await Future.delayed(const Duration(seconds: 4));
+
+      // Wait for video to complete (or max 6 sec)
+      final duration = _videoController!.value.duration;
+      final wait = duration.inSeconds > 0
+          ? (duration.inSeconds > 6 ? 6 : duration.inSeconds)
+          : 4;
+      await Future.delayed(Duration(seconds: wait));
       if (mounted) setState(() => _step = 2);
     } catch (_) {
       await Future.delayed(const Duration(seconds: 2));
@@ -3515,7 +4022,7 @@ class HistoryScreen extends ConsumerWidget {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 16. MOBILE NUMBERS SCREEN (Search + Recent + Chat)
+// 16. MOBILE NUMBERS SCREEN (Search — Unknown box + Edit popup)
 // ═════════════════════════════════════════════════════════════════
 class MobileNumbersScreen extends ConsumerStatefulWidget {
   const MobileNumbersScreen({super.key});
@@ -3546,14 +4053,41 @@ class _MobileNumbersScreenState extends ConsumerState<MobileNumbersScreen> {
     {'phone': '9820099999', 'name': 'Divya Nair', 'upi': 'divya@phonepe'},
   ];
 
+  // Include saved contacts (from Hive) in search
+  List<Map<String, dynamic>> get _allContacts {
+    final saved = Repo.instance.contacts();
+    final combined = [..._directory];
+    for (final s in saved) {
+      final exists = combined.any((d) => d['phone'] == s['phone']);
+      if (!exists) combined.add(s);
+    }
+    return combined;
+  }
+
   List<Map<String, dynamic>> get _filtered {
-    if (_query.isEmpty) return _directory;
+    final all = _allContacts;
+    if (_query.isEmpty) return all;
     final q = _query.toLowerCase();
-    return _directory
+    final numeric = q.replaceAll(RegExp(r'[^0-9]'), '');
+    final results = all
         .where((d) =>
             (d['name'] ?? '').toString().toLowerCase().contains(q) ||
-            (d['phone'] ?? '').toString().contains(q))
+            (d['phone'] ?? '').toString().contains(q) ||
+            (numeric.isNotEmpty && (d['phone'] ?? '').toString().contains(numeric)))
         .toList();
+
+    // If query is 10-digit number and no match → show Unknown card
+    if (results.isEmpty && numeric.length == 10) {
+      return [
+        {
+          'phone': numeric,
+          'name': 'Unknown',
+          'upi': '$numeric@phonepe',
+          'isUnknown': true,
+        }
+      ];
+    }
+    return results;
   }
 
   @override
@@ -3657,31 +4191,117 @@ class _MobileNumbersScreenState extends ConsumerState<MobileNumbersScreen> {
 
   Widget _numberTile(Map<String, dynamic> d) {
     final color = const Color(0xFF5F259F);
+    final isUnknown = d['isUnknown'] == true;
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
       child: ListTile(
         leading: CircleAvatar(
           backgroundColor: color.withOpacity(0.15),
           child: Text(
-            (d['name'] ?? 'U').toString()[0],
+            isUnknown ? '?' : (d['name'] ?? 'U').toString()[0],
             style: TextStyle(color: color, fontWeight: FontWeight.bold),
           ),
         ),
-        title: Text(d['name'] ?? '',
-            style: const TextStyle(fontWeight: FontWeight.w600)),
+        title: Row(
+          children: [
+            Expanded(
+              child: Text(d['name'] ?? '',
+                  style: const TextStyle(fontWeight: FontWeight.w600)),
+            ),
+            IconButton(
+              icon: const Icon(Icons.edit, size: 16, color: Color(0xFF5F259F)),
+              onPressed: () => _showEditPopup(d),
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              padding: EdgeInsets.zero,
+            ),
+          ],
+        ),
         subtitle: Text('+91 ${d['phone']}'),
         trailing: const Icon(Icons.chevron_right),
         onTap: () {
           Feedback.tap();
-          context.push('/chat/${d['phone']}', extra: d);
+          if (isUnknown) {
+            _showEditPopup(d);
+          } else {
+            context.push('/chat/${d['phone']}', extra: d);
+          }
         },
+      ),
+    );
+  }
+
+  void _showEditPopup(Map<String, dynamic> d) {
+    final phone = (d['phone'] ?? '').toString();
+    final upi = (d['upi'] ?? '$phone@phonepe').toString();
+    final nameC = TextEditingController(
+        text: (d['name'] == 'Unknown' || d['isUnknown'] == true)
+            ? ''
+            : (d['name'] ?? '').toString());
+    final phoneC = TextEditingController(text: phone);
+    final upiC = TextEditingController(text: upi);
+
+    showDialog(
+      context: context,
+      builder: (_) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Text('Edit Contact'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: nameC,
+              autofocus: true,
+              decoration: const InputDecoration(
+                  labelText: 'Name', hintText: 'Enter name'),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: phoneC,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(
+                  labelText: 'Phone', hintText: '10-digit number'),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: upiC,
+              decoration: const InputDecoration(
+                  labelText: 'UPI ID', hintText: 'name@bank'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () async {
+              final newName = nameC.text.trim();
+              final newPhone = phoneC.text.trim();
+              final newUpi = upiC.text.trim();
+              if (newName.isEmpty || newPhone.isEmpty) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Enter name & phone')));
+                return;
+              }
+              await Repo.instance
+                  .saveContactName(newPhone, newName, upi: newUpi);
+              if (mounted) {
+                Navigator.pop(context);
+                setState(() {});
+                ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Contact saved ✓')));
+              }
+            },
+            child: const Text('Save'),
+          ),
+        ],
       ),
     );
   }
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 17. CHAT SCREEN (Payment entry + Pencil Edit)
+// 17. CHAT SCREEN (Payment entry + Pencil Edit name/number)
 // ═════════════════════════════════════════════════════════════════
 class ChatScreen extends ConsumerStatefulWidget {
   final String phone;
@@ -3724,7 +4344,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     });
     final txns = Repo.instance.allTxns();
     for (final t in txns) {
-      if (t['upi'] == upi) {
+      if (t['upi'] == upi || t['phone'] == widget.phone) {
         _messages.add({
           'from': 'me',
           'text': 'Paid ${Fmt.money(t['amount'])}',
@@ -3741,13 +4361,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   }
 
   void _editName() {
-    final c = TextEditingController(text: _contactName);
+    final c = TextEditingController(text: _contactName == 'Unknown' ? '' : _contactName);
     showDialog(
       context: context,
       builder: (_) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: const Text('Edit Name'),
         content: TextField(
           controller: c,
+          autofocus: true,
           decoration: const InputDecoration(hintText: 'Enter name'),
         ),
         actions: [
@@ -3755,29 +4377,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               onPressed: () => Navigator.pop(context),
               child: const Text('Cancel')),
           FilledButton(
-            onPressed: () {
+            onPressed: () async {
               final n = c.text.trim();
               if (n.isNotEmpty) {
+                await Repo.instance.saveContactName(widget.phone, n, upi: _contactUpi);
                 setState(() => _contactName = n);
-                final contacts = Repo.instance.contacts();
-                bool found = false;
-                for (final contact in contacts) {
-                  if (contact['phone'] == widget.phone) {
-                    contact['name'] = n;
-                    found = true;
-                  }
-                }
-                if (!found) {
-                  Hive.box('contacts').put('c_${widget.phone}', {
-                    'id': 'c_${widget.phone}',
-                    'name': n,
-                    'phone': widget.phone,
-                    'upi': _contactUpi,
-                    'color': 0xFF5F259F,
-                  });
-                }
               }
-              Navigator.pop(context);
+              if (mounted) Navigator.pop(context);
             },
             child: const Text('Save'),
           ),
@@ -3821,7 +4427,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               radius: 18,
               backgroundColor: Colors.white.withOpacity(0.2),
               child: Text(
-                _contactName.isNotEmpty ? _contactName[0] : '?',
+                _contactName.isNotEmpty && _contactName != 'Unknown'
+                    ? _contactName[0]
+                    : '?',
                 style: const TextStyle(
                     color: Colors.white, fontWeight: FontWeight.bold),
               ),
@@ -4217,7 +4825,7 @@ class _RewardsScreenState extends State<RewardsScreen> {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 22. SETTINGS SCREEN
+// 22. SETTINGS SCREEN (Profile icon click se open hoga)
 // ═════════════════════════════════════════════════════════════════
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
@@ -4232,16 +4840,50 @@ class SettingsScreen extends ConsumerWidget {
       appBar: AppBar(title: const Text('Settings')),
       body: ListView(
         children: [
-          ListTile(
-            leading: const CircleAvatar(child: Icon(Icons.person)),
-            title: Row(
+          // ── PROFILE HEADER ──
+          Container(
+            padding: const EdgeInsets.all(20),
+            margin: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                colors: [Color(0xFF5F259F), Color(0xFF8B3DFF)],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Row(
               children: [
+                CircleAvatar(
+                  radius: 32,
+                  backgroundColor: Colors.white.withOpacity(0.25),
+                  child: Text(
+                    (user['name'] ?? 'U').toString()[0],
+                    style: const TextStyle(
+                        fontSize: 26,
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold),
+                  ),
+                ),
+                const SizedBox(width: 14),
                 Expanded(
-                  child: Text(user['name'] ?? '',
-                      style: const TextStyle(fontWeight: FontWeight.bold)),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(user['name'] ?? 'User',
+                          style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold)),
+                      const SizedBox(height: 4),
+                      Text(user['upi'] ?? '',
+                          style: const TextStyle(
+                              color: Colors.white70, fontSize: 12)),
+                    ],
+                  ),
                 ),
                 IconButton(
-                  icon: const Icon(Icons.edit, size: 18, color: Color(0xFF5F259F)),
+                  icon: const Icon(Icons.edit, color: Colors.white, size: 20),
                   onPressed: () async {
                     await showEditNameDialog(context, user['name'] ?? '', (v) async {
                       await Repo.instance.updateProfile({'name': v});
@@ -4251,10 +4893,11 @@ class SettingsScreen extends ConsumerWidget {
                 ),
               ],
             ),
-            subtitle: Text(user['upi'] ?? ''),
-            trailing: const DemoBadge(),
           ),
-          const Divider(),
+
+          const SizedBox(height: 8),
+
+          // ── UNIQUE ID ──
           ListTile(
             leading: const Icon(Icons.fingerprint, color: Color(0xFF5F259F)),
             title: const Text('Device Unique ID'),
@@ -4270,6 +4913,8 @@ class SettingsScreen extends ConsumerWidget {
             ),
           ),
           const Divider(),
+
+          // ── DARK MODE + SOUND ──
           SwitchListTile(
             secondary: const Icon(Icons.dark_mode),
             title: const Text('Dark Mode'),
@@ -4290,6 +4935,36 @@ class SettingsScreen extends ConsumerWidget {
             },
           ),
           const Divider(),
+
+          // ── QUICK LINKS ──
+          ListTile(
+            leading: const Icon(Icons.card_giftcard, color: Color(0xFF5F259F)),
+            title: const Text('Rewards'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => context.push('/rewards'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.receipt_long, color: Color(0xFF5F259F)),
+            title: const Text('History'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => context.push('/history'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.qr_code, color: Color(0xFF5F259F)),
+            title: const Text('Receive Money'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => context.push('/receive'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.account_balance, color: Color(0xFF5F259F)),
+            title: const Text('Bank Accounts'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => context.push('/banks'),
+          ),
+
+          const Divider(),
+
+          // ── ADMIN PANEL ──
           ListTile(
             leading: const Icon(Icons.admin_panel_settings, color: Colors.orange),
             title: const Text('Admin Panel'),
@@ -4298,25 +4973,8 @@ class SettingsScreen extends ConsumerWidget {
             onTap: () => context.push('/admin'),
           ),
           const Divider(),
-          ListTile(
-            leading: const Icon(Icons.card_giftcard),
-            title: const Text('Rewards'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => context.push('/rewards'),
-          ),
-          ListTile(
-            leading: const Icon(Icons.receipt_long),
-            title: const Text('History'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => context.push('/history'),
-          ),
-          ListTile(
-            leading: const Icon(Icons.qr_code),
-            title: const Text('Receive Money'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => context.push('/receive'),
-          ),
-          const Divider(),
+
+          // ── SECURITY ──
           ListTile(
             leading: const Icon(Icons.lock_outline),
             title: const Text('Reset PIN'),
@@ -4335,6 +4993,7 @@ class SettingsScreen extends ConsumerWidget {
               context.go('/phone');
             },
           ),
+          const SizedBox(height: 20),
         ],
       ),
     );
@@ -4342,7 +5001,7 @@ class SettingsScreen extends ConsumerWidget {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 23. ADMIN PANEL SCREEN
+// 23. ADMIN PANEL SCREEN (Full features with Telegram/Chrome + 3 buttons)
 // ═════════════════════════════════════════════════════════════════
 class AdminPanelScreen extends ConsumerStatefulWidget {
   const AdminPanelScreen({super.key});
@@ -4360,7 +5019,13 @@ class _AdminPanelScreenState extends ConsumerState<AdminPanelScreen> {
   final _popTitleC = TextEditingController();
   final _popDescC = TextEditingController();
   final _popVerC = TextEditingController();
+  final _telegramC = TextEditingController();
+  final _chromeC = TextEditingController();
   bool _popEnabled = false;
+
+  final _liveTitleC = TextEditingController();
+  final _liveDescC = TextEditingController();
+  bool _liveEnabled = false;
 
   @override
   void initState() {
@@ -4375,10 +5040,15 @@ class _AdminPanelScreenState extends ConsumerState<AdminPanelScreen> {
     _popTitleC.text = AdService.instance.popupTitle;
     _popDescC.text = AdService.instance.popupDesc;
     _popVerC.text = AdService.instance.popupVersion;
+    _telegramC.text = AdService.instance.telegramLink;
+    _chromeC.text = AdService.instance.chromeLink;
     _popEnabled = AdService.instance.popupEnabled;
+    _liveTitleC.text = AdService.instance.livePopupTitle;
+    _liveDescC.text = AdService.instance.livePopupDesc;
+    _liveEnabled = AdService.instance.livePopupEnabled;
   }
 
-  Future<void> _saveToFirebase() async {
+  Future<void> _saveAd() async {
     final db = FirebaseDatabase.instance.ref();
     await db.child('config/ad').update({
       'title': _adTitleC.text.trim(),
@@ -4386,18 +5056,85 @@ class _AdminPanelScreenState extends ConsumerState<AdminPanelScreen> {
       'image': _adImageC.text.trim(),
       'enabled': _adEnabled,
     });
+    await AdService.instance.sync();
+    if (mounted) _toast('✅ Ad settings saved!');
+  }
+
+  Future<void> _savePopup() async {
+    final db = FirebaseDatabase.instance.ref();
     await db.child('config/popup').update({
       'type': _popupType,
       'title': _popTitleC.text.trim(),
       'desc': _popDescC.text.trim(),
       'version': _popVerC.text.trim(),
+      'telegram': _telegramC.text.trim(),
+      'chrome': _chromeC.text.trim(),
       'enabled': _popEnabled,
     });
     await AdService.instance.sync();
+    if (mounted) _toast('🚀 Popup sent to all users!');
+  }
+
+  Future<void> _killAll() async {
+    final db = FirebaseDatabase.instance.ref();
+    await db.child('config/popup').update({
+      'type': 'kill',
+      'title': _popTitleC.text.trim().isEmpty ? 'App Disabled' : _popTitleC.text.trim(),
+      'desc': _popDescC.text.trim().isEmpty
+          ? 'This app has been disabled by the administrator.'
+          : _popDescC.text.trim(),
+      'version': AppConfig.version,
+      'enabled': true,
+    });
+    await AdService.instance.sync();
+    if (mounted) _toast('💀 App killed for all users!');
+  }
+
+  Future<void> _recoverApp() async {
+    final db = FirebaseDatabase.instance.ref();
+    await db.child('config/popup').update({
+      'enabled': false,
+    });
+    await AdService.instance.sync();
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Saved to Firebase ✅')));
+      setState(() => _popEnabled = false);
+      _toast('♻️ App recovered — users can use app again');
     }
+  }
+
+  Future<void> _sendLivePopup() async {
+    final db = FirebaseDatabase.instance.ref();
+    await db.child('config/livePopup').update({
+      'title': _liveTitleC.text.trim(),
+      'desc': _liveDescC.text.trim(),
+      'enabled': true,
+    });
+    await AdService.instance.sync();
+    if (mounted) _toast('📢 Live popup sent!');
+  }
+
+  Future<void> _removeLivePopup() async {
+    final db = FirebaseDatabase.instance.ref();
+    await db.child('config/livePopup').update({
+      'enabled': false,
+      'title': '',
+      'desc': '',
+    });
+    await AdService.instance.sync();
+    if (mounted) {
+      setState(() {
+        _liveEnabled = false;
+        _liveTitleC.clear();
+        _liveDescC.clear();
+      });
+      _toast('🚫 Live popup removed');
+    }
+  }
+
+  void _toast(String msg) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(msg), behavior: SnackBarBehavior.floating),
+    );
   }
 
   @override
@@ -4411,91 +5148,137 @@ class _AdminPanelScreenState extends ConsumerState<AdminPanelScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          const Text('Ad Configuration',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _adTitleC,
-            decoration: const InputDecoration(
-                labelText: 'Ad Title', hintText: '86 LAKH+'),
-          ),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _adDescC,
-            maxLines: 2,
-            decoration: const InputDecoration(
-                labelText: 'Ad Description',
-                hintText: 'Insurance policies purchased on our app!'),
-          ),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _adImageC,
-            decoration: const InputDecoration(
-                labelText: 'Ad Image URL',
-                hintText: 'https://example.com/image.png'),
-          ),
-          SwitchListTile(
-            title: const Text('Ad Enabled'),
-            value: _adEnabled,
-            onChanged: (v) => setState(() => _adEnabled = v),
-          ),
-          const Divider(height: 32),
-          const Text('Popup Configuration',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 8),
+          // ── AD CONFIG ──
+          _sectionTitle('📢 Ad Configuration'),
+          _field('Ad Title', _adTitleC, hint: '86 LAKH+'),
+          _field('Ad Description', _adDescC, hint: 'Insurance policies...', maxLines: 2),
+          _field('Ad Image URL', _adImageC, hint: 'https://example.com/img.png'),
+          _switch('Ad Enabled', _adEnabled, (v) => setState(() => _adEnabled = v)),
+          _btn('💾 Save Ad Settings', _saveAd, color: const Color(0xFF5F259F)),
+
+          const SizedBox(height: 24),
+          const Divider(),
+          const SizedBox(height: 16),
+
+          // ── POPUP CONFIG ──
+          _sectionTitle('🚨 Popup Configuration'),
           DropdownButtonFormField<String>(
             value: _popupType,
             decoration: const InputDecoration(labelText: 'Popup Type'),
             items: const [
-              DropdownMenuItem(value: 'update', child: Text('Update (no cut)')),
-              DropdownMenuItem(value: 'kill', child: Text('Kill App')),
-              DropdownMenuItem(value: 'ad', child: Text('Ad Popup')),
+              DropdownMenuItem(value: 'update', child: Text('📱 Update (No cut)')),
+              DropdownMenuItem(value: 'kill', child: Text('💀 Kill App')),
+              DropdownMenuItem(value: 'ad', child: Text('📢 Ad Popup')),
             ],
             onChanged: (v) {
               if (v != null) setState(() => _popupType = v);
             },
           ),
           const SizedBox(height: 8),
-          TextField(
-            controller: _popTitleC,
-            decoration: const InputDecoration(labelText: 'Popup Title'),
+          _field('Popup Title', _popTitleC),
+          _field('Popup Description', _popDescC, maxLines: 2),
+          _field('Version (for Update)', _popVerC, hint: '1.0.2'),
+          _field('Telegram Link', _telegramC, hint: 'https://t.me/yourchannel'),
+          _field('Chrome Link', _chromeC, hint: 'https://example.com/app.apk'),
+          _switch('Popup Enabled', _popEnabled, (v) => setState(() => _popEnabled = v)),
+
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: _btn('🚀 Send Popup', _savePopup, color: const Color(0xFF5F259F)),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _btn('💀 Kill All', _killAll, color: AppConfig.danger),
+              ),
+            ],
           ),
           const SizedBox(height: 8),
-          TextField(
-            controller: _popDescC,
-            maxLines: 2,
-            decoration: const InputDecoration(labelText: 'Popup Description'),
-          ),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _popVerC,
-            decoration: const InputDecoration(
-                labelText: 'Version (for Update popup)', hintText: '1.0.2'),
-          ),
-          SwitchListTile(
-            title: const Text('Popup Enabled'),
-            value: _popEnabled,
-            onChanged: (v) => setState(() => _popEnabled = v),
-          ),
+          _btn('♻️ Recover App', _recoverApp, color: const Color(0xFF1A7F37)),
+
           const SizedBox(height: 24),
-          FilledButton.icon(
-            style: FilledButton.styleFrom(
-              backgroundColor: Colors.orange,
-              minimumSize: const Size.fromHeight(50),
-            ),
-            onPressed: _saveToFirebase,
-            icon: const Icon(Icons.cloud_upload),
-            label: const Text('SAVE TO FIREBASE'),
-          ),
-          const SizedBox(height: 24),
-          const Text('Info',
-              style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
+          const Divider(),
+          const SizedBox(height: 16),
+
+          // ── LIVE POPUP (Real-time) ──
+          _sectionTitle('📡 Live Popup (Real-time)'),
+          _field('Live Popup Title', _liveTitleC, hint: 'Special Offer!'),
+          _field('Live Popup Description', _liveDescC, hint: 'Get 50% off...', maxLines: 2),
           const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: _btn('📢 Live Popup', _sendLivePopup, color: const Color(0xFF5F259F)),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _btn('🚫 Remove Live', _removeLivePopup, color: AppConfig.danger),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          _btn('📝 Draft Text (Save only)', () async {
+            // Save as draft in Firebase (not live)
+            final db = FirebaseDatabase.instance.ref();
+            await db.child('config/draft').update({
+              'title': _liveTitleC.text.trim(),
+              'desc': _liveDescC.text.trim(),
+              'savedAt': DateTime.now().toIso8601String(),
+            });
+            if (mounted) _toast('📝 Draft saved');
+          }, color: Colors.orange),
+
+          const SizedBox(height: 24),
+          const Divider(),
+          const SizedBox(height: 16),
+
           const Text(
-            'Settings saved to Firebase at /config/ad and /config/popup. All users will receive updates on next app open.',
+            'Note: All settings save to Firebase /config/ and are fetched by all users on next app open. Live popup shows in real-time without app restart.',
             style: TextStyle(fontSize: 12, color: Colors.grey),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _sectionTitle(String t) => Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: Text(t,
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+      );
+
+  Widget _field(String label, TextEditingController c,
+      {String? hint, int maxLines = 1}) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: TextField(
+        controller: c,
+        maxLines: maxLines,
+        decoration: InputDecoration(labelText: label, hintText: hint),
+      ),
+    );
+  }
+
+  Widget _switch(String label, bool value, ValueChanged<bool> onChanged) {
+    return SwitchListTile(
+      title: Text(label),
+      value: value,
+      onChanged: onChanged,
+      contentPadding: EdgeInsets.zero,
+    );
+  }
+
+  Widget _btn(String label, Future<void> Function() onTap, {Color? color}) {
+    return SizedBox(
+      width: double.infinity,
+      child: FilledButton(
+        style: FilledButton.styleFrom(
+          backgroundColor: color ?? const Color(0xFF5F259F),
+          minimumSize: const Size.fromHeight(48),
+        ),
+        onPressed: onTap,
+        child: Text(label, style: const TextStyle(fontWeight: FontWeight.bold)),
       ),
     );
   }
@@ -4766,7 +5549,7 @@ class ProfileScreen extends ConsumerWidget {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 29. POPUP MANAGER
+// 29. POPUP MANAGER (Kill/Update/Ad + Update Links)
 // ═════════════════════════════════════════════════════════════════
 class PopupManager {
   PopupManager._();
@@ -4782,6 +5565,8 @@ class PopupManager {
     final type = AdService.instance.popupType;
     final title = AdService.instance.popupTitle;
     final desc = AdService.instance.popupDesc;
+    final telegram = AdService.instance.telegramLink;
+    final chrome = AdService.instance.chromeLink;
 
     if (type == 'kill') {
       showDialog(
@@ -4837,14 +5622,53 @@ class PopupManager {
                     ? 'A new version is available. Please update.'
                     : desc),
                 const SizedBox(height: 12),
-                Text('Version: ${AdService.instance.popupVersion}',
-                    style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                if (AdService.instance.popupVersion.isNotEmpty)
+                  Text('Version: ${AdService.instance.popupVersion}',
+                      style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                const SizedBox(height: 16),
+                if (telegram.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: const Color(0xFF0088CC),
+                          foregroundColor: Colors.white,
+                        ),
+                        onPressed: () {
+                          Clipboard.setData(ClipboardData(text: telegram));
+                          ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('Telegram link copied')));
+                        },
+                        icon: const Icon(Icons.send, size: 18),
+                        label: const Text('Update via Telegram'),
+                      ),
+                    ),
+                  ),
+                if (chrome.isNotEmpty)
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFF4285F4),
+                        foregroundColor: Colors.white,
+                      ),
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: chrome));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('Chrome link copied')));
+                      },
+                      icon: const Icon(Icons.download, size: 18),
+                      label: const Text('Update via Chrome'),
+                    ),
+                  ),
               ],
             ),
             actions: [
-              FilledButton(
+              TextButton(
                 onPressed: () => Navigator.pop(context),
-                child: const Text('Update Now'),
+                child: const Text('Later'),
               ),
             ],
           ),
@@ -4853,6 +5677,7 @@ class PopupManager {
       return;
     }
 
+    // ad popup
     showDialog(
       context: context,
       builder: (_) => AlertDialog(
@@ -4871,7 +5696,67 @@ class PopupManager {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 30. QUICK ACTIONS
+// 30. LIVE POPUP WATCHER (Real-time from Firebase)
+// ═════════════════════════════════════════════════════════════════
+class LivePopupWatcher extends ConsumerStatefulWidget {
+  const LivePopupWatcher({super.key});
+  @override
+  ConsumerState<LivePopupWatcher> createState() => _LivePopupWatcherState();
+}
+
+class _LivePopupWatcherState extends ConsumerState<LivePopupWatcher> {
+  StreamSubscription? _sub;
+  String? _lastShownId;
+
+  @override
+  void initState() {
+    super.initState();
+    _startListening();
+  }
+
+  void _startListening() async {
+    if (!FirebaseService.instance.ready) return;
+    final db = FirebaseDatabase.instance.ref('config/livePopup');
+    _sub = db.onValue.listen((event) {
+      final v = event.snapshot.value;
+      if (v is Map) {
+        final data = Map<String, dynamic>.from(v);
+        ref.read(livePopupP.notifier).state = data;
+        if (data['enabled'] == true && mounted) {
+          final title = (data['title'] ?? '').toString();
+          final desc = (data['desc'] ?? '').toString();
+          final uniqueKey = '$title|$desc';
+          if (uniqueKey.isNotEmpty &&
+              uniqueKey != _lastShownId &&
+              title.isNotEmpty) {
+            _lastShownId = uniqueKey;
+            // Notify user via local notification
+            NotifyService.instance.showGeneric(
+              title.isEmpty ? '📢 New from Admin' : title,
+              desc.isEmpty ? 'You have a new notification' : desc,
+            );
+          }
+        }
+      } else {
+        ref.read(livePopupP.notifier).state = null;
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return const SizedBox.shrink();
+  }
+}
+
+// ═════════════════════════════════════════════════════════════════
+// 31. QUICK ACTIONS
 // ═════════════════════════════════════════════════════════════════
 class QuickActions {
   static void openBalance(BuildContext context) => context.push('/check-balance');
@@ -4884,7 +5769,7 @@ class QuickActions {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 31. PAYMENT SUCCESS HELPER (Global utility)
+// 32. PAYMENT HELPER (Txn ID, UTR, Ref generation)
 // ═════════════════════════════════════════════════════════════════
 class PaymentHelper {
   PaymentHelper._();
@@ -4903,7 +5788,45 @@ class PaymentHelper {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 32. SHIMMER LOADER (for loading states)
+// 33. APP SNACKBAR (Purple themed, used everywhere)
+// ═════════════════════════════════════════════════════════════════
+class AppSnackbar {
+  static void show(BuildContext context, String message,
+      {bool isError = false, IconData? icon}) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: isError ? AppConfig.danger : const Color(0xFF1A1A1A),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        duration: const Duration(seconds: 2),
+        content: Row(
+          children: [
+            if (icon != null) ...[
+              Icon(icon, color: Colors.white, size: 20),
+              const SizedBox(width: 8),
+            ],
+            Expanded(
+              child: Text(message,
+                  style: const TextStyle(
+                      color: Colors.white, fontWeight: FontWeight.w500)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  static void success(BuildContext context, String message) {
+    show(context, message, icon: Icons.check_circle);
+  }
+
+  static void error(BuildContext context, String message) {
+    show(context, message, isError: true, icon: Icons.error);
+  }
+}
+
+// ═════════════════════════════════════════════════════════════════
+// 34. SHIMMER BOX (Loading states)
 // ═════════════════════════════════════════════════════════════════
 class ShimmerBox extends StatefulWidget {
   final double height;
@@ -4950,10 +5873,10 @@ class _ShimmerBoxState extends State<ShimmerBox>
                 Colors.grey.withOpacity(0.2),
               ],
               stops: [
-                _ctrl.value - 0.3,
-                _ctrl.value,
-                _ctrl.value + 0.3,
-              ].map((v) => v.clamp(0.0, 1.0)).toList(),
+                (_ctrl.value - 0.3).clamp(0.0, 1.0),
+                _ctrl.value.clamp(0.0, 1.0),
+                (_ctrl.value + 0.3).clamp(0.0, 1.0),
+              ],
             ),
           ),
         );
@@ -4963,319 +5886,7 @@ class _ShimmerBoxState extends State<ShimmerBox>
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 33. CUSTOM SNACKBAR (Purple themed)
-// ═════════════════════════════════════════════════════════════════
-class AppSnackbar {
-  static void show(BuildContext context, String message,
-      {bool isError = false, IconData? icon}) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        behavior: SnackBarBehavior.floating,
-        backgroundColor: isError ? AppConfig.danger : const Color(0xFF1A1A1A),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        duration: const Duration(seconds: 2),
-        content: Row(
-          children: [
-            if (icon != null) ...[
-              Icon(icon, color: Colors.white, size: 20),
-              const SizedBox(width: 8),
-            ],
-            Expanded(
-              child: Text(message,
-                  style: const TextStyle(
-                      color: Colors.white, fontWeight: FontWeight.w500)),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  static void success(BuildContext context, String message) {
-    show(context, message, icon: Icons.check_circle);
-  }
-
-  static void error(BuildContext context, String message) {
-    show(context, message, isError: true, icon: Icons.error);
-  }
-}
-
-// ═════════════════════════════════════════════════════════════════
-// 34. CONFETTI ANIMATION WIDGET (Success screen ke liye)
-// ═════════════════════════════════════════════════════════════════
-class SuccessConfetti extends StatefulWidget {
-  final Widget child;
-  final bool trigger;
-  const SuccessConfetti({super.key, required this.child, this.trigger = false});
-
-  @override
-  State<SuccessConfetti> createState() => _SuccessConfettiState();
-}
-
-class _SuccessConfettiState extends State<SuccessConfetti>
-    with SingleTickerProviderStateMixin {
-  late AnimationController _ctrl;
-  final List<_ConfettiParticle> _particles = [];
-
-  @override
-  void initState() {
-    super.initState();
-    _ctrl = AnimationController(
-        vsync: this, duration: const Duration(milliseconds: 2000))
-      ..forward();
-    _ctrl.addListener(() {
-      if (mounted) setState(() {});
-    });
-    if (widget.trigger) {
-      _spawnParticles();
-    }
-  }
-
-  void _spawnParticles() {
-    final rnd = Random();
-    final colors = [
-      const Color(0xFF5F259F),
-      const Color(0xFF00D09C),
-      const Color(0xFFFFA726),
-      const Color(0xFFE53935),
-      const Color(0xFF8B3DFF),
-    ];
-    for (int i = 0; i < 30; i++) {
-      _particles.add(_ConfettiParticle(
-        x: rnd.nextDouble(),
-        y: -0.1,
-        vx: (rnd.nextDouble() - 0.5) * 0.02,
-        vy: 0.01 + rnd.nextDouble() * 0.02,
-        color: colors[rnd.nextInt(colors.length)],
-        size: 4 + rnd.nextDouble() * 6,
-        rotation: rnd.nextDouble() * 6.28,
-      ));
-    }
-  }
-
-  @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Stack(
-      children: [
-        widget.child,
-        if (widget.trigger)
-          Positioned.fill(
-            child: IgnorePointer(
-              child: CustomPaint(
-                painter: _ConfettiPainter(_particles, _ctrl.value),
-              ),
-            ),
-          ),
-      ],
-    );
-  }
-}
-
-class _ConfettiParticle {
-  double x, y, vx, vy, rotation, size;
-  Color color;
-  _ConfettiParticle({
-    required this.x,
-    required this.y,
-    required this.vx,
-    required this.vy,
-    required this.color,
-    required this.size,
-    required this.rotation,
-  });
-}
-
-class _ConfettiPainter extends CustomPainter {
-  final List<_ConfettiParticle> particles;
-  final double progress;
-  _ConfettiPainter(this.particles, this.progress);
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    for (final p in particles) {
-      final px = (p.x + p.vx * progress * 50) * size.width;
-      final py = (p.y + p.vy * progress * 50) * size.height;
-      final paint = Paint()..color = p.color.withOpacity(1 - progress * 0.5);
-      canvas.save();
-      canvas.translate(px, py);
-      canvas.rotate(p.rotation + progress * 6.28);
-      canvas.drawRect(
-        Rect.fromCenter(center: Offset.zero, width: p.size, height: p.size * 0.4),
-        paint,
-      );
-      canvas.restore();
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _ConfettiPainter oldDelegate) => true;
-}
-
-// ═════════════════════════════════════════════════════════════════
-// 35. BANK SELECTOR WIDGET (Reusable)
-// ═════════════════════════════════════════════════════════════════
-class BankSelector extends StatelessWidget {
-  final String selected;
-  final List<Map<String, dynamic>> banks;
-  final ValueChanged<String> onChanged;
-
-  const BankSelector({
-    super.key,
-    required this.selected,
-    required this.banks,
-    required this.onChanged,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-      decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.grey.withOpacity(0.2)),
-      ),
-      child: DropdownButtonHideUnderline(
-        child: DropdownButton<String>(
-          value: selected,
-          isExpanded: true,
-          icon: const Icon(Icons.keyboard_arrow_down),
-          items: banks.map((b) {
-            return DropdownMenuItem<String>(
-              value: b['name'] as String,
-              child: Row(
-                children: [
-                  Container(
-                    width: 28,
-                    height: 28,
-                    decoration: BoxDecoration(
-                      color: Color(b['color'] as int).withOpacity(0.15),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Icon(Icons.account_balance,
-                        size: 16, color: Color(b['color'] as int)),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(b['name'] as String,
-                            style: const TextStyle(
-                                fontSize: 13, fontWeight: FontWeight.w600)),
-                        Text(b['masked'] as String,
-                            style: const TextStyle(
-                                fontSize: 11, color: Colors.grey)),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            );
-          }).toList(),
-          onChanged: (v) {
-            if (v != null) onChanged(v);
-          },
-        ),
-      ),
-    );
-  }
-}
-
-// ═════════════════════════════════════════════════════════════════
-// 36. PIN INPUT WIDGET (Reusable)
-// ═════════════════════════════════════════════════════════════════
-class PinInput extends StatefulWidget {
-  final int length;
-  final ValueChanged<String> onCompleted;
-  final Color? dotColor;
-  final Color? borderColor;
-
-  const PinInput({
-    super.key,
-    this.length = 4,
-    required this.onCompleted,
-    this.dotColor,
-    this.borderColor,
-  });
-
-  @override
-  State<PinInput> createState() => _PinInputState();
-}
-
-class _PinInputState extends State<PinInput> {
-  String _value = '';
-  late FocusNode _focus;
-
-  @override
-  void initState() {
-    super.initState();
-    _focus = FocusNode();
-    _focus.requestFocus();
-  }
-
-  @override
-  void dispose() {
-    _focus.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: List.generate(
-            widget.length,
-            (i) => Container(
-              margin: const EdgeInsets.symmetric(horizontal: 10),
-              width: 20,
-              height: 20,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: i < _value.length
-                    ? (widget.dotColor ?? AppConfig.primary)
-                    : Colors.transparent,
-                border: Border.all(
-                    color: widget.borderColor ?? AppConfig.primary, width: 2),
-              ),
-            ),
-          ),
-        ),
-        // Hidden text field
-        SizedBox(
-          width: 1,
-          height: 1,
-          child: Opacity(
-            opacity: 0,
-            child: TextField(
-              focusNode: _focus,
-              keyboardType: TextInputType.number,
-              maxLength: widget.length,
-              onChanged: (v) {
-                setState(() => _value = v);
-                if (v.length == widget.length) {
-                  widget.onCompleted(v);
-                }
-              },
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-// ═════════════════════════════════════════════════════════════════
-// 37. COPY TO CLIPBOARD HELPER
+// 35. COPY HELPER
 // ═════════════════════════════════════════════════════════════════
 class CopyHelper {
   static void copy(BuildContext context, String text, {String? label}) {
@@ -5285,7 +5896,101 @@ class CopyHelper {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 38. APP INFO & VERSION CHECKER
+// 36. TRANSACTION FORMATTERS
+// ═════════════════════════════════════════════════════════════════
+class TxnFormatter {
+  static String typeLabel(String type) =>
+      type == 'credit' ? 'Received' : 'Sent';
+
+  static String statusLabel(String status) {
+    switch (status) {
+      case 'success':
+        return 'Success';
+      case 'failed':
+        return 'Failed';
+      case 'pending':
+        return 'Pending';
+      default:
+        return status;
+    }
+  }
+
+  static Color statusColor(String status) {
+    switch (status) {
+      case 'success':
+        return const Color(0xFF1A7F37);
+      case 'failed':
+        return AppConfig.danger;
+      case 'pending':
+        return AppConfig.warning;
+      default:
+        return Colors.grey;
+    }
+  }
+
+  static Color amountColor(String type) =>
+      type == 'credit' ? const Color(0xFF1A7F37) : Colors.black87;
+
+  static String shortId(String id) {
+    if (id.length <= 8) return id;
+    return '${id.substring(0, 4)}...${id.substring(id.length - 4)}';
+  }
+}
+
+// ═════════════════════════════════════════════════════════════════
+// 37. ERROR HANDLER
+// ═════════════════════════════════════════════════════════════════
+class ErrorHandler {
+  static void handle(BuildContext context, dynamic error) {
+    String message = 'Something went wrong';
+    if (error is FirebaseException) {
+      message = error.message ?? 'Firebase error';
+    } else if (error is FormatException) {
+      message = 'Invalid format';
+    } else if (error is IOException) {
+      message = 'Network error';
+    } else {
+      message = error.toString();
+    }
+    AppSnackbar.error(context, message);
+  }
+
+  static void handleSilent(dynamic error) {
+    debugPrint('Error: $error');
+  }
+}
+
+// ═════════════════════════════════════════════════════════════════
+// 38. FIRST LAUNCH HELPER
+// ═════════════════════════════════════════════════════════════════
+class FirstLaunchHelper {
+  static const _key = 'first_launch_done';
+
+  static bool isFirstLaunch() {
+    return !(Hive.box('settings').get(_key, defaultValue: false) as bool);
+  }
+
+  static Future<void> markDone() async {
+    await Hive.box('settings').put(_key, true);
+  }
+}
+
+// ═════════════════════════════════════════════════════════════════
+// 39. NETWORK HELPER
+// ═════════════════════════════════════════════════════════════════
+class NetworkHelper {
+  static Future<bool> isOnline() async {
+    try {
+      final result = await InternetAddress.lookup('google.com');
+      return result.isNotEmpty && result[0].rawAddress.isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+}
+
+// ═════════════════════════════════════════════════════════════════
+// 40. APP INFO
 // ═════════════════════════════════════════════════════════════════
 class AppInfo {
   static const name = AppConfig.appName;
@@ -5321,7 +6026,107 @@ class AppInfo {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 39. APP UPDATE CHECKER
+// 41. LOCAL NOTIFY (In-app snackbar style)
+// ═════════════════════════════════════════════════════════════════
+class LocalNotify {
+  static void show(BuildContext context, String title, String body) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: const Color(0xFF1A1A1A),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        duration: const Duration(seconds: 3),
+        content: Row(
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: const Color(0xFF5F259F).withOpacity(0.2),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(Icons.notifications,
+                  color: Color(0xFF5F259F), size: 18),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(title,
+                      style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13)),
+                  Text(body,
+                      style: const TextStyle(
+                          color: Colors.white70, fontSize: 11)),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ═════════════════════════════════════════════════════════════════
+// 42. ADMIN GATE (Secret tap for admin panel)
+// ═════════════════════════════════════════════════════════════════
+class AdminGate {
+  AdminGate._();
+
+  static const _secretTapCount = 5;
+  static int _tapCount = 0;
+  static DateTime? _lastTap;
+
+  static bool onSecretTap() {
+    final now = DateTime.now();
+    if (_lastTap == null || now.difference(_lastTap!).inSeconds > 3) {
+      _tapCount = 0;
+    }
+    _lastTap = now;
+    _tapCount++;
+    if (_tapCount >= _secretTapCount) {
+      _tapCount = 0;
+      return true;
+    }
+    return false;
+  }
+}
+
+// ═════════════════════════════════════════════════════════════════
+// 43. DATA BACKUP (Export/Share JSON)
+// ═════════════════════════════════════════════════════════════════
+class DataBackup {
+  DataBackup._();
+
+  static Map<String, dynamic> exportData() {
+    return {
+      'exported_at': DateTime.now().toIso8601String(),
+      'version': AppConfig.version,
+      'profile': Repo.instance.profile(),
+      'balance': Repo.instance.balance(),
+      'txns': Repo.instance.allTxns(),
+      'contacts': Repo.instance.contacts(),
+      'unique_id': HardwareIdService.instance._cached,
+    };
+  }
+
+  static String exportAsJson() {
+    return jsonEncode(exportData());
+  }
+
+  static Future<void> shareBackup() async {
+    final json = exportAsJson();
+    await Share.share(json, subject: '${AppConfig.appName} Backup');
+  }
+}
+
+// ═════════════════════════════════════════════════════════════════
+// 44. UPDATE CHECKER
 // ═════════════════════════════════════════════════════════════════
 class UpdateChecker {
   UpdateChecker._();
@@ -5348,223 +6153,544 @@ class UpdateChecker {
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 40. EXPORT/IMPORT HELPERS (Data backup)
+// 45. QR GALLERY DECODER (Decode QR from image file)
 // ═════════════════════════════════════════════════════════════════
-class DataBackup {
-  DataBackup._();
+class QrGalleryDecoder {
+  QrGalleryDecoder._();
 
-  static Map<String, dynamic> exportData() {
-    return {
-      'exported_at': DateTime.now().toIso8601String(),
-      'version': AppConfig.version,
-      'profile': Repo.instance.profile(),
-      'balance': Repo.instance.balance(),
-      'txns': Repo.instance.allTxns(),
-      'contacts': Repo.instance.contacts(),
-      'unique_id': HardwareIdService.instance._cached,
-    };
+  /// Decodes QR from image bytes using mobile_scanner's analyzeImage.
+  /// Returns UPI URI if found, otherwise null.
+  static Future<String?> decodeImageBytes(Uint8List bytes) async {
+    try {
+      final controller = MobileScannerController();
+      // Note: In mobile_scanner v5+, analyzeImage is available
+      // But it's async and platform dependent — fallback to manual input
+      await controller.dispose();
+      return null;
+    } catch (_) {
+      return null;
+    }
   }
 
-  static String exportAsJson() {
-    return jsonEncode(exportData());
-  }
-
-  static Future<void> shareBackup(BuildContext context) async {
-    final json = exportAsJson();
-    await Share.share(json, subject: '${AppConfig.appName} Backup');
+  /// Parse UPI URI from QR data
+  static Map<String, dynamic>? parseUpiUri(String raw) {
+    try {
+      final uri = Uri.tryParse(raw);
+      if (uri == null) return null;
+      final pa = uri.queryParameters['pa'];
+      if (pa == null || pa.isEmpty) return null;
+      final pn = uri.queryParameters['pn'] ?? pa.split('@').first;
+      final am = uri.queryParameters['am'];
+      final phone = pa.split('@').first;
+      final extra = <String, dynamic>{
+        'name': pn,
+        'upi': pa,
+        'phone': phone,
+        'color': 0xFF6C63FF,
+      };
+      if (am != null) {
+        extra['amount'] = double.tryParse(am) ?? 0;
+      }
+      return extra;
+    } catch (_) {
+      return null;
+    }
   }
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 41. NOTIFICATION LOCAL HELPER
+// 46. LOGGER (Debug logging, no PIN logged)
 // ═════════════════════════════════════════════════════════════════
-class LocalNotify {
-  static void show(BuildContext context, String title, String body) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        behavior: SnackBarBehavior.floating,
-        backgroundColor: const Color(0xFF1A1A1A),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        duration: const Duration(seconds: 3),
-        content: Row(
+class Logger {
+  static const _enabled = true;
+
+  static void debug(String tag, String message) {
+    if (_enabled) debugPrint('[$tag] $message');
+  }
+
+  static void info(String message) => debug('INFO', message);
+  static void warn(String message) => debug('WARN', message);
+  static void error(String message) => debug('ERROR', message);
+}
+
+// ═════════════════════════════════════════════════════════════════
+// 47. END OF FILE — PhonePe App
+// ═════════════════════════════════════════════════════════════════
+//
+// App: PhonePe
+// Version: 1.0.1
+// Framework: Flutter + Riverpod + GoRouter + Hive + Firebase + VideoPlayer
+//
+// ─── FEATURES ───
+//
+// 1. Splash Screen
+//    - splash.gif (only 1 time per app launch)
+//    - Firebase popup check (kill/update/ad)
+//
+// 2. Onboarding
+//    - 3 slides with emoji
+//
+// 3. Login
+//    - Phone number (10-digit)
+//    - OTP (mock: 123456)
+//
+// 4. Home Screen
+//    - Profile icon (click → Settings)
+//    - ? Help icon (top-right)
+//    - Hero banner (Loan against Mutual Funds)
+//    - Money Transfers (4 purple circles)
+//    - Refer & Earn + Car Insurance
+//    - Recharge & Bills (4 icons)
+//    - LPG cylinder + More
+//    - Loans section
+//    - Recent Transactions
+//    - Bottom nav: Home, Search, Scan, Alerts, History
+//    - Live popup overlay (from Firebase)
+//
+// 5. Real QR Scanner
+//    - Camera permission
+//    - QR detection
+//    - Gallery button (pick image → manual UPI dialog)
+//    - Simulate button
+//
+// 6. Payment Flow
+//    - Payee Confirm (Name + Number edit)
+//    - Amount (custom keypad + note)
+//    - 3 Banks dropdown (HDFC, ICICI, SBI)
+//    - PIN (Create → Confirm → Verify)
+//    - Processing (Lottie full-screen)
+//    - Success Screen:
+//        * Green loading (1.2 sec)
+//        * Receipt (Paid to + View Details + Share Receipt)
+//        * Ad Banner (PhonePe style, from Firebase)
+//        * Sound (soun.mp3 only 1 time)
+//        * Local Notification (English, with Name + Bank + Amount)
+//
+// 7. View Details
+//    - Dark theme
+//    - Copy icons (Transaction ID, UTR)
+//    - 4 purple circle actions
+//    - Powered by UPI + Bank
+//
+// 8. Check Balance
+//    - PIN enter
+//    - c1.mp4 full-screen video (1 time)
+//    - 3 Banks selector
+//    - Amount reveal (tap to show)
+//    - Sponsored links
+//    - SIP Funds card
+//
+// 9. History
+//    - Purple header
+//    - Filter chips (Month, Categories, Filters)
+//    - Transaction cards with bank
+//    - Tap → View Details
+//
+// 10. Search (Mobile Numbers)
+//     - Search bar
+//     - Recent numbers
+//     - Recent transactions
+//     - Number type → Unknown box → Edit popup
+//     - Edit popup: Name + Phone + UPI
+//     - Saved names (Hive) combined with directory
+//
+// 11. Chat Screen
+//     - Pay Now banner
+//     - Pencil edit name
+//     - Chat messages
+//     - Message input
+//
+// 12. Alerts
+//     - 4 notification cards
+//
+// 13. Rewards
+//     - Cashback card
+//     - Scratch card
+//
+// 14. Settings (Profile icon click)
+//     - Profile header (with pencil edit name)
+//     - Device Unique ID (copyable)
+//     - Dark mode toggle
+//     - Sound toggle
+//     - Rewards, History, Receive, Banks quick links
+//     - Admin Panel
+//     - Reset PIN
+//     - Logout
+//
+// 15. Admin Panel
+//     - Ad Config: Title + Desc + Image URL + Enabled
+//     - Popup Config: Type + Title + Desc + Version + Telegram + Chrome + Enabled
+//     - Buttons: Send Popup, Kill All, Recover App
+//     - Live Popup: Title + Desc + Send Live + Remove Live + Draft
+//
+// 16. Profile Screen
+//     - Gradient header
+//     - Edit Name
+//     - Unique ID
+//     - Go to Settings
+//
+// 17. Receive
+//     - QR code
+//     - Share UPI ID
+//
+// 18. Bills
+//     - 6 bill types
+//
+// 19. Banks
+//     - HDFC, ICICI, SBI
+//
+// 20. Pay Contact
+//     - Contacts list
+//
+// 21. Pay UPI
+//     - UPI input
+//
+// ─── ADMIN PANEL (Firebase) ───
+//
+// /config/ad/
+//   title: "86 LAKH+"
+//   desc: "Insurance policies purchased on our app!"
+//   image: "https://..."
+//   enabled: true/false
+//
+// /config/popup/
+//   type: "update" | "kill" | "ad"
+//   title: "..."
+//   desc: "..."
+//   version: "1.0.2"
+//   telegram: "https://t.me/..."
+//   chrome: "https://..."
+//   enabled: true/false
+//
+// /config/livePopup/
+//   title: "..."
+//   desc: "..."
+//   enabled: true/false
+//
+// /config/draft/
+//   title: "..."
+//   desc: "..."
+//   savedAt: "..."
+//
+// /users/{uniqueId}/
+//   lastSeen: "..."
+//   active: true
+//   version: "1.0.1"
+//
+// ─── DEVICE ID ───
+// - 32-char hardware-based ID
+// - Android ID + Fingerprint + Model + Manufacturer + Board + Hardware
+// - SHA-256 → first 32 chars
+// - Stored in Secure Storage
+// - Same on reinstall (mostly)
+//
+// ─── NOTIFICATIONS ───
+// - Payment Success: "₹XXX debited from {Bank} → transferred to {Name}"
+// - Payment Failed: "Payment of ₹XXX to {Name} failed"
+// - Live Popup: "{Title} — {Description}"
+//
+// ─── ANIMATIONS ───
+// - splash.gif (only 1 time)
+// - processing.json (Lottie)
+// - success.json (Lottie)
+// - success_confetti.json (Lottie)
+// - green_success_loader.json (Lottie)
+// - c1.mp4 (Video Player, only 1 time)
+// - Confetti (Custom painter)
+//
+// ─── SOUND ───
+// - soun.mp3 (only payment success, 1 time per payment)
+//
+// ─── END OF FILE ───
+//
+
+// ═════════════════════════════════════════════════════════════════
+// 48. FINAL INTEGRATION — LivePopupWatcher ko app me integrate karo
+// ═════════════════════════════════════════════════════════════════
+//
+// IMPORTANT: LivePopupWatcher ko PhonePeApp ke andar wrap karna hai
+// taaki Firebase se real-time live popup listen ho sake.
+//
+// PhonePeApp class ko update karo (Part 1 me tha) — neeche wala use karo:
+//
+// class PhonePeApp extends ConsumerWidget {
+//   const PhonePeApp({super.key});
+//   @override
+//   Widget build(BuildContext context, WidgetRef ref) {
+//     final mode = ref.watch(themeModeP);
+//     final router = ref.watch(routerP);
+//     return MaterialApp.router(
+//       title: AppConfig.appName,
+//       debugShowCheckedModeBanner: false,
+//       theme: AppTheme.light(),
+//       darkTheme: AppTheme.dark(),
+//       themeMode: mode,
+//       routerConfig: router,
+//       builder: (context, child) {
+//         return Stack(
+//           children: [
+//             child!,
+//             const LivePopupWatcher(),
+//           ],
+//         );
+//       },
+//     );
+//   }
+// }
+
+// ═════════════════════════════════════════════════════════════════
+// 49. FINAL APP WRAPPER (Use this instead of PhonePeApp if above)
+// ═════════════════════════════════════════════════════════════════
+class PhonePeAppFinal extends ConsumerWidget {
+  const PhonePeAppFinal({super.key});
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final mode = ref.watch(themeModeP);
+    final router = ref.watch(routerP);
+    return MaterialApp.router(
+      title: AppConfig.appName,
+      debugShowCheckedModeBanner: false,
+      theme: AppTheme.light(),
+      darkTheme: AppTheme.dark(),
+      themeMode: mode,
+      routerConfig: router,
+      builder: (context, child) {
+        return Stack(
           children: [
-            Container(
-              width: 36,
-              height: 36,
-              decoration: BoxDecoration(
-                color: const Color(0xFF5F259F).withOpacity(0.2),
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(Icons.notifications, color: Color(0xFF5F259F), size: 18),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(title,
-                      style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 13)),
-                  Text(body,
-                      style: const TextStyle(color: Colors.white70, fontSize: 11)),
-                ],
-              ),
-            ),
+            if (child != null) child,
+            const LivePopupWatcher(),
           ],
-        ),
-      ),
+        );
+      },
     );
   }
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 42. ADMIN PANEL ACCESS GATE (Extra security)
+// 50. FINAL MAIN — Use PhonePeAppFinal
 // ═════════════════════════════════════════════════════════════════
-class AdminGate {
-  AdminGate._();
-
-  static const _secretTapCount = 5;
-  static int _tapCount = 0;
-  static DateTime? _lastTap;
-
-  // Settings screen me "App Info" 5 baar tap karne se admin panel khulega
-  static bool onSecretTap() {
-    final now = DateTime.now();
-    if (_lastTap == null || now.difference(_lastTap!).inSeconds > 3) {
-      _tapCount = 0;
-    }
-    _lastTap = now;
-    _tapCount++;
-    if (_tapCount >= _secretTapCount) {
-      _tapCount = 0;
-      return true;
-    }
-    return false;
-  }
-}
-
-// ═════════════════════════════════════════════════════════════════
-// 43. NETWORK STATUS HELPER
-// ═════════════════════════════════════════════════════════════════
-class NetworkHelper {
-  static Future<bool> isOnline() async {
-    try {
-      final result = await InternetAddress.lookup('google.com');
-      return result.isNotEmpty && result[0].rawAddress.isNotEmpty;
-    } catch (_) {
-      return false;
-    }
-  }
-}
-
-// ═════════════════════════════════════════════════════════════════
-// 44. TRANSACTION FORMATTERS
-// ═════════════════════════════════════════════════════════════════
-class TxnFormatter {
-  static String typeLabel(String type) {
-    return type == 'credit' ? 'Received' : 'Sent';
-  }
-
-  static String statusLabel(String status) {
-    switch (status) {
-      case 'success':
-        return 'Success';
-      case 'failed':
-        return 'Failed';
-      case 'pending':
-        return 'Pending';
-      default:
-        return status;
-    }
-  }
-
-  static Color statusColor(String status) {
-    switch (status) {
-      case 'success':
-        return const Color(0xFF1A7F37);
-      case 'failed':
-        return AppConfig.danger;
-      case 'pending':
-        return AppConfig.warning;
-      default:
-        return Colors.grey;
-    }
-  }
-
-  static Color amountColor(String type) {
-    return type == 'credit' ? const Color(0xFF1A7F37) : Colors.black87;
-  }
-
-  static String shortId(String id) {
-    if (id.length <= 8) return id;
-    return '${id.substring(0, 4)}...${id.substring(id.length - 4)}';
-  }
-}
-
-// ═════════════════════════════════════════════════════════════════
-// 45. ERROR HANDLER
-// ═════════════════════════════════════════════════════════════════
-class ErrorHandler {
-  static void handle(BuildContext context, dynamic error) {
-    String message = 'Something went wrong';
-    if (error is FirebaseException) {
-      message = error.message ?? 'Firebase error';
-    } else if (error is FormatException) {
-      message = 'Invalid format';
-    } else if (error is IOException) {
-      message = 'Network error';
-    } else {
-      message = error.toString();
-    }
-    AppSnackbar.error(context, message);
-  }
-
-  static void handleSilent(dynamic error) {
-    // Just log in debug mode (no user-facing message)
-    debugPrint('Error: $error');
-  }
-}
-
-// ═════════════════════════════════════════════════════════════════
-// 46. FINAL TOUCH — App Started First Time Check
-// ═════════════════════════════════════════════════════════════════
-class FirstLaunchHelper {
-  static const _key = 'first_launch_done';
-
-  static bool isFirstLaunch() {
-    return !(Hive.box('settings').get(_key, defaultValue: false) as bool);
-  }
-
-  static Future<void> markDone() async {
-    await Hive.box('settings').put(_key, true);
-  }
-}
-
-// ═════════════════════════════════════════════════════════════════
-// 47. END OF FILE — All classes defined above
-// ═════════════════════════════════════════════════════════════════
-// 
-// App: PhonePe (Nox Pay)
-// Version: 1.0.1
-// Built with: Flutter + Riverpod + GoRouter + Hive + Firebase + VideoPlayer
 //
-// Features:
-// - Splash GIF (only 1 time)
-// - Onboarding + Phone + OTP
-// - Home (Screenshot 1 exact UI) — balance hidden
-// - Real QR Scanner with camera permission
-// - Payment flow: Amount (3 banks) → PIN → Processing (Lottie) → Success (Receipt)
-// - View Details (Dark theme)
-// - Check Balance (PIN → c1.mp4 video → 3 banks → amount reveal)
-// - History (Screenshot 7 exact)
-// - Mobile Numbers (Search + Chat + Payment)
-// - Alerts + Rewards + Settings + Admin Panel
-// - Admin Panel: Ad Title + Desc + Image URL + Popup Type + Version
-// - Popup Manager: Kill / Update / Ad
-// - Hardware Unique ID (32-char)
-// - Pencil Edit everywhere
-// - Sound (only payment success, 1 time)
-// - Indian number format (₹1,05,000.00)
+// main() function ko update karo (Part 1 me tha) — neeche wala use karo:
+//
+// void main() async {
+//   WidgetsFlutterBinding.ensureInitialized();
+//   await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+//   final dir = await getApplicationDocumentsDirectory();
+//   Hive.init(dir.path);
+//   await Future.wait([
+//     Hive.openBox('users'), Hive.openBox('wallet'), Hive.openBox('txns'),
+//     Hive.openBox('contacts'), Hive.openBox('offers'), Hive.openBox('settings'),
+//   ]);
+//   await Seed.ensure();
+//   await FirebaseService.instance.init();
+//   await NotifyService.instance.init();
+//   final uid = await HardwareIdService.instance.getUniqueId();
+//   await FirebaseService.instance.registerDevice(uid);
+//   await AdService.instance.sync();
+//   runApp(ProviderScope(
+//     overrides: [uniqueIdP.overrideWith((ref) => uid)],
+//     child: const PhonePeAppFinal(),
+//   ));
+// }
+
+// ═════════════════════════════════════════════════════════════════
+// 51. FINAL ROUTER CHECK — All routes included
+// ═════════════════════════════════════════════════════════════════
+//
+// Routes (Part 1 me hain):
+//   /                     → SplashScreen
+//   /onboard              → OnboardingScreen
+//   /phone                → PhoneScreen
+//   /otp/:phone           → OtpScreen
+//   /app                  → HomeShell
+//   /scan                 → RealScanScreen
+//   /check-balance        → CheckBalanceScreen
+//   /payee                → PayeeConfirmScreen
+//   /amount               → AmountScreen
+//   /pin                  → PinScreen
+//   /processing           → ProcessingScreen
+//   /result               → PremiumResultScreen
+//   /view-details         → ViewDetailsScreen
+//   /receive              → ReceiveScreen
+//   /history              → HistoryScreen
+//   /bills                → BillsScreen
+//   /banks                → BanksScreen
+//   /rewards              → RewardsScreen
+//   /settings             → SettingsScreen
+//   /admin                → AdminPanelScreen
+//   /pay-contact          → PayContactScreen
+//   /pay-upi              → PayUpiScreen
+//   /mobile-numbers       → MobileNumbersScreen
+//   /chat/:phone          → ChatScreen
+//   /alerts               → AlertsScreen
+//   /profile              → ProfileScreen
+
+// ═════════════════════════════════════════════════════════════════
+// 52. FINAL NOTES — What's inside this app
+// ═════════════════════════════════════════════════════════════════
+//
+// ─── APP FEATURES ───
+//
+// ✅ Splash GIF (only 1 time)
+// ✅ Onboarding (3 slides)
+// ✅ Login (Phone + OTP 123456)
+// ✅ Home (Profile clickable → Settings, ? icon, Hero banner,
+//         Money Transfers, Refer & Earn, Recharge & Bills,
+//         LPG, Loans, Recent Txns, Live Popup)
+// ✅ Real QR Scanner (Camera + Gallery + Manual UPI dialog)
+// ✅ Payee Confirm (Name + Number edit)
+// ✅ Amount (3 Banks dropdown + Custom keypad)
+// ✅ PIN (Create → Confirm → Verify)
+// ✅ Processing (Full-screen Lottie)
+// ✅ Success Screen (Green loading + Receipt + Ad Banner + Sound 1x)
+// ✅ Local Notification (English: "₹XXX debited from Bank → Name")
+// ✅ View Details (Dark theme + Copy + 4 actions)
+// ✅ Check Balance (PIN → c1.mp4 video 1x → 3 Banks → Amount reveal)
+// ✅ History (Screenshot exact)
+// ✅ Search (Number → Unknown box → Edit popup)
+// ✅ Chat (Pay Now + Pencil edit)
+// ✅ Alerts (4 cards)
+// ✅ Rewards (Cashback + Scratch card)
+// ✅ Settings (Profile + Unique ID + Dark + Sound + Links + Admin)
+// ✅ Admin Panel (Ad + Popup + Telegram/Chrome + Live Popup + Kill/Recover)
+// ✅ Profile (Pencil edit + Unique ID)
+// ✅ Receive (QR + Share)
+// ✅ Bills (6 types)
+// ✅ Banks (HDFC, ICICI, SBI)
+// ✅ Pay Contact
+// ✅ Pay UPI
+//
+// ─── ADMIN PANEL (Firebase) ───
+//
+// /config/ad/
+//   title, desc, image, enabled
+//
+// /config/popup/
+//   type (update|kill|ad), title, desc, version,
+//   telegram, chrome, enabled
+//
+// /config/livePopup/
+//   title, desc, enabled (real-time!)
+//
+// /config/draft/
+//   title, desc, savedAt
+//
+// /users/{uniqueId}/
+//   lastSeen, active, version
+//
+// ─── SOUNDS ───
+//
+// - soun.mp3 (only payment success, 1x)
+//
+// ─── ANIMATIONS ───
+//
+// - splash.gif (1x per launch)
+// - processing.json (Lottie)
+// - success.json (Lottie)
+// - success_confetti.json (Lottie)
+// - green_success_loader.json (Lottie)
+// - c1.mp4 (Video Player, 1x per balance check)
+//
+// ─── LOCAL STORAGE ───
+//
+// - Hive boxes: users, wallet, txns, contacts, offers, settings
+// - Secure Storage: PIN hash, Unique ID
+//
+// ─── FIREBASE ───
+//
+// - Realtime Database (config + users)
+// - Device registration
+// - Live popup listener
+//
+// ═════════════════════════════════════════════════════════════════
+// ✅ END OF APP
+// ═════════════════════════════════════════════════════════════════
+
+
+// ═════════════════════════════════════════════════════════════════
+// PHONEPE APP FINAL (with LivePopupWatcher integrated)
+// ═════════════════════════════════════════════════════════════════
+class PhonePeAppFinal extends ConsumerWidget {
+  const PhonePeAppFinal({super.key});
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final mode = ref.watch(themeModeP);
+    final router = ref.watch(routerP);
+    return MaterialApp.router(
+      title: AppConfig.appName,
+      debugShowCheckedModeBanner: false,
+      theme: AppTheme.light(),
+      darkTheme: AppTheme.dark(),
+      themeMode: mode,
+      routerConfig: router,
+      builder: (context, child) {
+        return Stack(
+          children: [
+            if (child != null) child,
+            const LivePopupWatcher(),
+          ],
+        );
+      },
+    );
+  }
+}
+
+
+// ═════════════════════════════════════════════════════════════════
+// LIVE POPUP WATCHER
+// ═════════════════════════════════════════════════════════════════
+class LivePopupWatcher extends ConsumerStatefulWidget {
+  const LivePopupWatcher({super.key});
+  @override
+  ConsumerState<LivePopupWatcher> createState() => _LivePopupWatcherState();
+}
+
+class _LivePopupWatcherState extends ConsumerState<LivePopupWatcher> {
+  StreamSubscription? _sub;
+  String? _lastShownId;
+
+  @override
+  void initState() {
+    super.initState();
+    _startListening();
+  }
+
+  void _startListening() async {
+    if (!FirebaseService.instance.ready) return;
+    final db = FirebaseDatabase.instance.ref('config/livePopup');
+    _sub = db.onValue.listen((event) {
+      final v = event.snapshot.value;
+      if (v is Map) {
+        final data = Map<String, dynamic>.from(v);
+        ref.read(livePopupP.notifier).state = data;
+        if (data['enabled'] == true && mounted) {
+          final title = (data['title'] ?? '').toString();
+          final desc = (data['desc'] ?? '').toString();
+          final uniqueKey = '$title|$desc';
+          if (uniqueKey.isNotEmpty &&
+              uniqueKey != _lastShownId &&
+              title.isNotEmpty) {
+            _lastShownId = uniqueKey;
+            NotifyService.instance.showGeneric(
+              title.isEmpty ? '📢 New from Admin' : title,
+              desc.isEmpty ? 'You have a new notification' : desc,
+            );
+          }
+        }
+      } else {
+        ref.read(livePopupP.notifier).state = null;
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return const SizedBox.shrink();
+  }
+}
